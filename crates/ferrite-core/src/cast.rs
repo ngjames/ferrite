@@ -665,19 +665,19 @@ enum UpnpCaptureField {
     ControlUrl,
 }
 
-fn upnp_capture_field(local: &[u8]) -> Option<UpnpCaptureField> {
+fn upnp_capture_field(local: &str) -> Option<UpnpCaptureField> {
     match local {
-        b"friendlyName" => Some(UpnpCaptureField::FriendlyName),
-        b"modelName" => Some(UpnpCaptureField::ModelName),
-        b"UDN" => Some(UpnpCaptureField::Udn),
-        b"serviceType" => Some(UpnpCaptureField::ServiceType),
-        b"controlURL" => Some(UpnpCaptureField::ControlUrl),
+        "friendlyName" => Some(UpnpCaptureField::FriendlyName),
+        "modelName" => Some(UpnpCaptureField::ModelName),
+        "UDN" => Some(UpnpCaptureField::Udn),
+        "serviceType" => Some(UpnpCaptureField::ServiceType),
+        "controlURL" => Some(UpnpCaptureField::ControlUrl),
         _ => None,
     }
 }
 
-fn xml_local_name(raw: &[u8]) -> &[u8] {
-    match raw.iter().rposition(|&b| b == b':') {
+fn xml_local_name(raw: &str) -> &str {
+    match raw.rfind(':') {
         Some(idx) => &raw[idx + 1..],
         None => raw,
     }
@@ -707,7 +707,7 @@ pub fn parse_upnp_device_xml(
             Ok(Event::Start(e)) => {
                 let qname = e.name();
                 let local = xml_local_name(qname.as_ref());
-                if local == b"service" {
+                if local == "service" {
                     current_service = Some(UpnpServiceEntry::default());
                 } else if let Some(field) = upnp_capture_field(local) {
                     capture = Some((field, String::new()));
@@ -715,7 +715,7 @@ pub fn parse_upnp_device_xml(
             }
             Ok(Event::Empty(e)) => {
                 let qname = e.name();
-                if xml_local_name(qname.as_ref()) == b"service" {
+                if xml_local_name(qname.as_ref()) == "service" {
                     services.push(UpnpServiceEntry::default());
                 }
             }
@@ -741,7 +741,7 @@ pub fn parse_upnp_device_xml(
             Ok(Event::End(e)) => {
                 let qname = e.name();
                 let local = xml_local_name(qname.as_ref());
-                if local == b"service" {
+                if local == "service" {
                     if let Some(svc) = current_service.take() {
                         services.push(svc);
                     }
