@@ -805,7 +805,20 @@ impl TsMediaSession {
             if chunk.starts_with(b"FLV\x01") {
                 self.mode = ActiveDemuxMode::Flv(FlvDemuxer::new());
             } else if looks_like_fmp4(chunk) {
-                self.mode = ActiveDemuxMode::Fmp4(Fmp4Demuxer::new());
+                // ISO-BMFF bytes are normal CMAF/HLS segments unless the URL itself marks
+                // a direct MP4/VOD file, which must hand off to the native player.
+                match probe_stream(&self.url, None, &[]) {
+                    EngineRoute::NativePlayerFallback(reason)
+                        if !matches!(reason, FallbackReason::UnknownFormat) =>
+                    {
+                        self.mode = ActiveDemuxMode::FallenBack;
+                        events.push(PipelineEvent::FallbackToNativePlayer(reason));
+                        return;
+                    }
+                    _ => {
+                        self.mode = ActiveDemuxMode::Fmp4(Fmp4Demuxer::new());
+                    }
+                }
             } else {
                 match probe_stream(&self.url, None, chunk) {
                     EngineRoute::RustPipeline(ContainerFormat::Flv) => {
