@@ -17,8 +17,8 @@ use ferrite_core::json::{parse_json, push_json_str};
 use ferrite_core::{
     discover_ferrite_peers, download_opensubtitles_content, enrich_media_item,
     parse_plugin_manifest, pull_cloud_sync, push_cloud_sync, push_payload_to_tv,
-    resolve_skip_segments, scan_share_into_store, search_opensubtitles, trakt_scrobble,
-    trigger_plugin_action, SendToTvServer,
+    push_payload_to_tv_with_code, resolve_skip_segments, scan_share_into_store,
+    search_opensubtitles, trakt_scrobble, trigger_plugin_action, SendToTvServer,
 };
 use ferrite_media::MpvRuntimeEngine;
 
@@ -829,6 +829,21 @@ pub unsafe extern "C" fn ferrite_send_to_tv_port(handle: *const FerriteSendToTvH
     catch_unwind(AssertUnwindSafe(|| (*handle).server.port())).unwrap_or(0)
 }
 
+/// Returns the six-digit pairing code that must be entered on the web portal (and supplied to
+/// `ferrite_send_to_tv_push_json_with_code`) before the TV accepts state-changing requests.
+#[no_mangle]
+pub unsafe extern "C" fn ferrite_send_to_tv_pairing_code(
+    handle: *const FerriteSendToTvHandle,
+) -> *mut c_char {
+    if handle.is_null() {
+        return into_c(String::new());
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        into_c((*handle).server.pairing_code().to_string())
+    }))
+    .unwrap_or_else(|_| into_c(String::new()))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ferrite_send_to_tv_poll_commands_json(
     handle: *mut FerriteSendToTvHandle,
@@ -885,6 +900,29 @@ pub unsafe extern "C" fn ferrite_send_to_tv_push_json(
         }
     }))
     .unwrap_or_else(|_| err_c("panic_in_send_to_tv_push"))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ferrite_send_to_tv_push_json_with_code(
+    store: *mut FerriteStoreHandle,
+    target_endpoint: *const c_char,
+    payload_json: *const c_char,
+    pairing_code: *const c_char,
+) -> *mut c_char {
+    if store.is_null() {
+        return err_c("null_store");
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(ep) = cstr(target_endpoint) else { return err_c("missing_endpoint"); };
+        let Some(body) = cstr(payload_json) else { return err_c("missing_payload"); };
+        let code = cstr(pairing_code).map(str::trim).filter(|c| !c.is_empty());
+        let Ok(guard) = (*store).store.lock() else { return err_c("store_poisoned"); };
+        match push_payload_to_tv_with_code(&guard, ep, body, code) {
+            Ok(j) => into_c(j),
+            Err(e) => err_c(&e),
+        }
+    }))
+    .unwrap_or_else(|_| err_c("panic_in_send_to_tv_push_with_code"))
 }
 
 // ---------------------------------------------------------------------------

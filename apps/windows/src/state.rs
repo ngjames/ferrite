@@ -1203,14 +1203,15 @@ impl WinAppState {
         ) {
             Ok(srv) => {
                 self.send_to_tv_port = srv.port();
+                let pairing_code = srv.pairing_code().to_string();
                 self.send_to_tv_enabled = true;
                 self.send_to_tv_server = Some(srv);
                 if let Ok(guard) = self.store.lock() {
                     let _ = guard.set_setting("send_to_tv_enabled", "true");
                 }
                 self.hud.status_banner = Some(format!(
-                    "Send to TV active on :{}",
-                    self.send_to_tv_port
+                    "Send to TV active on :{} · Pairing code {}",
+                    self.send_to_tv_port, pairing_code
                 ));
             }
             Err(err) => {
@@ -1297,9 +1298,13 @@ impl WinAppState {
         let mpv_tag = if mpv_ready { "libmpv ready" } else { "fallback" };
         vec![
             format!(
-                "01. Send to TV Server (:{}, this session) : {}",
+                "01. Send to TV Server (:{}, this session) : {}{}",
                 self.send_to_tv_port,
-                if self.send_to_tv_enabled { "ON" } else { "OFF" }
+                if self.send_to_tv_enabled { "ON" } else { "OFF" },
+                self.send_to_tv_server
+                    .as_ref()
+                    .map(|srv| format!(" · Pairing code {}", srv.pairing_code()))
+                    .unwrap_or_default()
             ),
             "02. Send to TV — Discover LAN Peers & Push".to_string(),
             format!("03. Backup Export -> {}", backup_path_display),

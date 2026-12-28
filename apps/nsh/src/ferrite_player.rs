@@ -2205,7 +2205,7 @@ fn run_rust_pipeline_session(
                             obus.extend_from_slice(&vf.avcc_hvcc_data);
                             obus
                         } else {
-                            vf.avcc_hvcc_data.clone()
+                            vf.avcc_hvcc_data.to_vec()
                         }
                     } else {
                         avcc_to_annex_b(&param_sets, &vf.avcc_hvcc_data, vf.is_keyframe)

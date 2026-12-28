@@ -2842,7 +2842,7 @@ class MainActivity : AppCompatActivity() {
 
         AlertDialog.Builder(this)
             .setTitle("LAN Web Drop Active")
-            .setMessage("Open this URL on any phone or laptop connected to the same Wi-Fi:\n\n${server.listeningUrl}")
+            .setMessage("Open this URL on any phone or laptop connected to the same Wi-Fi:\n\n${server.listeningUrl}\n\nPairing code: ${server.pairingCode}")
             .setPositiveButton("Done") { _, _ ->
                 server.stop()
                 lanServer = null

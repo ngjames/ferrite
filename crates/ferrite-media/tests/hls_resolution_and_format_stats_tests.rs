@@ -444,7 +444,7 @@ seg_10.m4s
         .expect("expected decoded fMP4 AudioFrame");
     assert_eq!(aframe.codec, AudioCodec::AacLc);
     assert_eq!(aframe.pts_90k, 90_000);
-    assert_eq!(aframe.data, aud_sample);
+    assert_eq!(&aframe.data[..], &aud_sample[..]);
     let af_fmt = aframe.new_format.as_ref().expect("expected initial AudioFormat");
     assert_eq!((af_fmt.sample_rate, af_fmt.channels), (48_000, 2));
     assert_eq!(af_fmt.magic_cookie, vec![0x11, 0x90]);

@@ -2125,9 +2125,13 @@ unsafe fn refresh_channels_list(gtk: &GtkApi, ctx: &mut LinuxGuiContext) {
             let rows = vec![
                 format!("01. M3U8 / HLS Resolution Control : {}", hls_res_str),
                 format!(
-                    "02. Send to TV Server (:{}, this session) : {}",
+                    "02. Send to TV Server (:{}, this session) : {}{}",
                     ctx.send_to_tv_port,
-                    if ctx.send_to_tv_enabled { "ON" } else { "OFF" }
+                    if ctx.send_to_tv_enabled { "ON" } else { "OFF" },
+                    ctx.send_to_tv_server
+                        .as_ref()
+                        .map(|srv| format!(" · Pairing code {}", srv.pairing_code()))
+                        .unwrap_or_default()
                 ),
                 "03. Send to TV — Discover LAN Peers & Push Active".to_string(),
                 format!("04. Backup Export -> {}", default_linux_backup_path().display()),

@@ -66,8 +66,8 @@ pub use plugins::{
     PluginMenuItem, PluginRecord,
 };
 pub use send_to_tv::{
-    discover_ferrite_peers, push_payload_to_tv, SendToTvCommand, SendToTvPeer, SendToTvServer,
-    SEND_TO_TV_DEFAULT_PORT, SEND_TO_TV_DISCOVERY_PORT,
+    discover_ferrite_peers, push_payload_to_tv, push_payload_to_tv_with_code, SendToTvCommand,
+    SendToTvPeer, SendToTvServer, SEND_TO_TV_DEFAULT_PORT, SEND_TO_TV_DISCOVERY_PORT,
 };
 pub use sha256::{hash_parental_pin, sha256_bytes, sha256_hex};
 pub use sqlite::{Result as CoreResult, SqliteError};

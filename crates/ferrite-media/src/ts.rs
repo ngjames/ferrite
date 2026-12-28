@@ -245,8 +245,15 @@ impl MpegTsDemuxer {
     /// Feeds arbitrary network byte chunks and emits completed video/audio PES packets.
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<DemuxPacket> {
         let mut out = Vec::new();
+        self.push_bytes_into(chunk, &mut out);
+        out
+    }
+
+    /// Scratch-buffer variant of [`Self::push_bytes`]: appends completed PES packets to
+    /// `out` so callers can reuse one `Vec` across chunks.
+    pub fn push_bytes_into(&mut self, chunk: &[u8], out: &mut Vec<DemuxPacket>) {
         if chunk.is_empty() {
-            return out;
+            return;
         }
         self.residual.extend_from_slice(chunk);
 
@@ -259,7 +266,7 @@ impl MpegTsDemuxer {
                     self.locked_stride = Some(188);
                     self.header_stripped = true;
                 } else {
-                    return out;
+                    return;
                 }
             } else if let Some((stride, sync_offset)) = detect_mpeg_ts_sync(&self.residual) {
                 self.locked_stride = Some(stride);
@@ -272,7 +279,7 @@ impl MpegTsDemuxer {
                     let drop_len = self.residual.len() - 2048;
                     self.residual.advance(drop_len);
                 }
-                return out;
+                return;
             }
         }
 
@@ -295,19 +302,23 @@ impl MpegTsDemuxer {
             let mut pkt = [0u8; 188];
             pkt.copy_from_slice(&self.residual[cursor..cursor + 188]);
             cursor += stride;
-            self.process_ts_packet(&pkt, &mut out);
+            self.process_ts_packet(&pkt, out);
         }
 
         if cursor > 0 {
             self.residual.advance(cursor);
         }
-
-        out
     }
 
     /// Flushes any in-flight PES buffers at end-of-stream or segment boundary.
     pub fn flush(&mut self) -> Vec<DemuxPacket> {
         let mut out = Vec::new();
+        self.flush_into(&mut out);
+        out
+    }
+
+    /// Scratch-buffer variant of [`Self::flush`].
+    pub fn flush_into(&mut self, out: &mut Vec<DemuxPacket>) {
         if let Some(vs) = self.video_pid {
             if self.video_pes.active && !self.video_pes.buf.is_empty() {
                 let raw = std::mem::take(&mut self.video_pes.buf);
@@ -340,7 +351,6 @@ impl MpegTsDemuxer {
                 }
             }
         }
-        out
     }
 
     fn process_ts_packet(&mut self, pkt: &[u8], out: &mut Vec<DemuxPacket>) {

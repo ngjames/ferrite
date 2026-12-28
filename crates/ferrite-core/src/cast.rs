@@ -15,6 +15,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use quick_xml::events::Event;
+use quick_xml::Reader;
+
 use crate::json::{push_json_opt_str, push_json_str};
 use crate::network::{connect_tcp_with_stack, split_host_port, IpStackMode, ParsedHttpUrl};
 
@@ -574,6 +577,10 @@ fn discover_ssdp_devices(timeout: Duration, ip_stack: IpStackMode) -> Vec<CastDe
 
     let mut devices = Vec::new();
     for (loc, is_dial) in locations {
+        // Never follow an SSDP-advertised description URL off the local network.
+        if !is_lan_cast_url(&loc) {
+            continue;
+        }
         if let Ok((body, headers)) = http_request_raw(
             "GET",
             &loc,
@@ -628,8 +635,8 @@ fn collect_ssdp_responses(
                 if let Some(l) = loc {
                     let host_matches_peer = ParsedHttpUrl::parse(&l)
                         .ok()
-                        .and_then(|p| p.host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-                        .is_some_and(|ip| ip == peer.ip() && !ip.is_loopback());
+                        .and_then(|p| parse_url_host_ip(&p.host))
+                        .is_some_and(|ip| is_lan_cast_ip(ip) && ip == peer.ip());
                     if host_matches_peer
                         && locations.len() < 32
                         && !locations.iter().any(|(existing, _)| existing == &l)
@@ -643,40 +650,168 @@ fn collect_ssdp_responses(
     }
 }
 
+#[derive(Default)]
+struct UpnpServiceEntry {
+    service_type: Option<String>,
+    control_url: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum UpnpCaptureField {
+    FriendlyName,
+    ModelName,
+    Udn,
+    ServiceType,
+    ControlUrl,
+}
+
+fn upnp_capture_field(local: &[u8]) -> Option<UpnpCaptureField> {
+    match local {
+        b"friendlyName" => Some(UpnpCaptureField::FriendlyName),
+        b"modelName" => Some(UpnpCaptureField::ModelName),
+        b"UDN" => Some(UpnpCaptureField::Udn),
+        b"serviceType" => Some(UpnpCaptureField::ServiceType),
+        b"controlURL" => Some(UpnpCaptureField::ControlUrl),
+        _ => None,
+    }
+}
+
+fn xml_local_name(raw: &[u8]) -> &[u8] {
+    match raw.iter().rposition(|&b| b == b':') {
+        Some(idx) => &raw[idx + 1..],
+        None => raw,
+    }
+}
+
+/// Parses a UPnP device description using `quick-xml` instead of ad-hoc tag slicing so nested
+/// service entries, namespace prefixes, mixed-case tags, and XML entities are handled safely.
 pub fn parse_upnp_device_xml(
     location_url: &str,
     xml: &str,
     dial_app_url: Option<String>,
 ) -> Option<CastDevice> {
     let parsed_loc = ParsedHttpUrl::parse(location_url).ok()?;
-    let friendly = extract_xml_tag_text(xml, "friendlyName")
-        .unwrap_or_else(|| format!("DLNA Renderer ({})", parsed_loc.host));
-    let model = extract_xml_tag_text(xml, "modelName");
-    let udn = extract_xml_tag_text(xml, "UDN")
-        .unwrap_or_else(|| format!("dlna:{}:{}", parsed_loc.host, parsed_loc.port));
+
+    let mut friendly: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut udn: Option<String> = None;
+    let mut services: Vec<UpnpServiceEntry> = Vec::new();
+    let mut current_service: Option<UpnpServiceEntry> = None;
+    let mut capture: Option<(UpnpCaptureField, String)> = None;
+
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let qname = e.name();
+                let local = xml_local_name(qname.as_ref());
+                if local == b"service" {
+                    current_service = Some(UpnpServiceEntry::default());
+                } else if let Some(field) = upnp_capture_field(local) {
+                    capture = Some((field, String::new()));
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let qname = e.name();
+                if xml_local_name(qname.as_ref()) == b"service" {
+                    services.push(UpnpServiceEntry::default());
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if let Some((_, acc)) = capture.as_mut() {
+                    acc.push_str(&e);
+                }
+            }
+            Ok(Event::CData(e)) => {
+                if let Some((_, acc)) = capture.as_mut() {
+                    acc.push_str(&e);
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if let Some((_, acc)) = capture.as_mut() {
+                    if let Some(entity) = quick_xml::escape::resolve_predefined_entity(&e) {
+                        acc.push_str(entity);
+                    } else if let Ok(Some(ch)) = e.resolve_char_ref() {
+                        acc.push(ch);
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                let qname = e.name();
+                let local = xml_local_name(qname.as_ref());
+                if local == b"service" {
+                    if let Some(svc) = current_service.take() {
+                        services.push(svc);
+                    }
+                    capture = None;
+                } else if let Some((field, acc)) = capture.take() {
+                    let trimmed = acc.trim();
+                    if !trimmed.is_empty() {
+                        let value = trimmed.to_string();
+                        match field {
+                            UpnpCaptureField::FriendlyName => {
+                                if friendly.is_none() {
+                                    friendly = Some(value);
+                                }
+                            }
+                            UpnpCaptureField::ModelName => {
+                                if model.is_none() {
+                                    model = Some(value);
+                                }
+                            }
+                            UpnpCaptureField::Udn => {
+                                if udn.is_none() {
+                                    udn = Some(value);
+                                }
+                            }
+                            UpnpCaptureField::ServiceType => {
+                                if let Some(svc) = current_service.as_mut() {
+                                    if svc.service_type.is_none() {
+                                        svc.service_type = Some(value);
+                                    }
+                                }
+                            }
+                            UpnpCaptureField::ControlUrl => {
+                                if let Some(svc) = current_service.as_mut() {
+                                    if svc.control_url.is_none() {
+                                        svc.control_url = Some(value);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return None,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    let friendly =
+        friendly.unwrap_or_else(|| format!("DLNA Renderer ({})", parsed_loc.host));
+    let udn = udn.unwrap_or_else(|| format!("dlna:{}:{}", parsed_loc.host, parsed_loc.port));
 
     let mut av_ctrl = None;
     let mut rc_ctrl = None;
-    let mut search_from = 0usize;
-    while let Some(s_open) = xml[search_from..].find("<service>") {
-        let abs_open = search_from + s_open;
-        let Some(s_close_rel) = xml[abs_open..].find("</service>") else {
-            break;
+    for svc in services {
+        let (Some(stype), Some(curl)) = (svc.service_type, svc.control_url) else {
+            continue;
         };
-        let svc_block = &xml[abs_open..abs_open + s_close_rel + 10];
-        search_from = abs_open + s_close_rel + 10;
-
-        if let (Some(stype), Some(curl)) = (
-            extract_xml_tag_text(svc_block, "serviceType"),
-            extract_xml_tag_text(svc_block, "controlURL"),
-        ) {
-            let resolved = resolve_http_url(location_url, &curl);
-            if is_same_origin_url(location_url, &resolved) {
-                if stype.contains("AVTransport:") {
-                    av_ctrl = Some(resolved);
-                } else if stype.contains("RenderingControl:") {
-                    rc_ctrl = Some(resolved);
-                }
+        let resolved = resolve_http_url(location_url, &curl);
+        if !is_same_origin_url(location_url, &resolved) {
+            continue;
+        }
+        if stype.contains("AVTransport:") {
+            if av_ctrl.is_none() {
+                av_ctrl = Some(resolved);
+            }
+        } else if stype.contains("RenderingControl:") {
+            if rc_ctrl.is_none() {
+                rc_ctrl = Some(resolved);
             }
         }
     }
@@ -831,7 +966,9 @@ fn discover_mdns_cast_and_airplay(timeout: Duration, ip_stack: IpStackMode) -> V
             let mut buf = [0u8; 4096];
             while Instant::now() < deadline {
                 match sock.recv_from(&mut buf) {
-                    Ok((n, src)) if n >= 12 => responses.push((buf[..n].to_vec(), src.ip())),
+                    Ok((n, src)) if n >= 12 && is_lan_cast_ip(src.ip()) => {
+                        responses.push((buf[..n].to_vec(), src.ip()))
+                    }
                     _ => break,
                 }
             }
@@ -850,7 +987,9 @@ fn discover_mdns_cast_and_airplay(timeout: Duration, ip_stack: IpStackMode) -> V
             let mut buf = [0u8; 4096];
             while Instant::now() < deadline {
                 match sock6.recv_from(&mut buf) {
-                    Ok((n, src)) if n >= 12 => responses.push((buf[..n].to_vec(), src.ip())),
+                    Ok((n, src)) if n >= 12 && is_lan_cast_ip(src.ip()) => {
+                        responses.push((buf[..n].to_vec(), src.ip()))
+                    }
                     _ => break,
                 }
             }
@@ -1006,6 +1145,9 @@ pub fn parse_mdns_response(pkt: &[u8], fallback_ip: Option<IpAddr>) -> Vec<CastD
             .copied()
             .or(fallback_ip);
         let Some(ip) = ip_opt else { continue };
+        if !is_lan_cast_ip(ip) {
+            continue;
+        }
         let host_str = ip.to_string();
 
         let txts = txt_map.get(&instance);
@@ -1170,15 +1312,83 @@ fn http_request_raw(
         }
     }
 
-    Ok((resp[split_idx + 4..].to_vec(), parsed_headers))
+    let raw_body = &resp[split_idx + 4..];
+    let is_chunked = parsed_headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("transfer-encoding")
+            && v.to_ascii_lowercase().contains("chunked")
+    });
+    let body = if is_chunked {
+        decode_chunked_body(raw_body)?
+    } else {
+        raw_body.to_vec()
+    };
+
+    Ok((body, parsed_headers))
 }
 
-fn extract_xml_tag_text(xml: &str, local_tag: &str) -> Option<String> {
-    let open = format!("<{}>", local_tag);
-    let close = format!("</{}>", local_tag);
-    let start = xml.find(&open)? + open.len();
-    let end = start + xml[start..].find(&close)?;
-    Some(xml[start..end].trim().to_string())
+/// Decodes an HTTP/1.1 `Transfer-Encoding: chunked` body (chunk extensions are ignored).
+fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(data.len());
+    loop {
+        let Some(line_end) = data.windows(2).position(|w| w == b"\r\n") else {
+            return Err("Malformed chunked HTTP response from cast device".to_string());
+        };
+        let size_line = String::from_utf8_lossy(&data[..line_end]);
+        let size_str = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_str, 16)
+            .map_err(|_| "Malformed chunked HTTP response from cast device".to_string())?;
+        if size == 0 {
+            break;
+        }
+        let chunk_start = line_end + 2;
+        let chunk_end = chunk_start
+            .checked_add(size)
+            .ok_or_else(|| "Malformed chunked HTTP response from cast device".to_string())?;
+        if chunk_end > data.len() {
+            return Err("Truncated chunked HTTP response from cast device".to_string());
+        }
+        out.extend_from_slice(&data[chunk_start..chunk_end]);
+        let next = chunk_end
+            .checked_add(2)
+            .filter(|&n| n <= data.len())
+            .ok_or_else(|| "Truncated chunked HTTP response from cast device".to_string())?;
+        data = &data[next..];
+    }
+    Ok(out)
+}
+
+/// Extracts the host portion of a parsed URL as an IP literal, stripping IPv6 brackets/zones.
+fn parse_url_host_ip(host: &str) -> Option<IpAddr> {
+    let stripped = host.trim_matches(['[', ']']);
+    let stripped = stripped.split('%').next().unwrap_or(stripped);
+    stripped.parse::<IpAddr>().ok()
+}
+
+/// Returns `true` for LAN-scoped cast target addresses (RFC 1918 private, link-local, IPv6 ULA).
+/// Loopback, public, multicast, unspecified, and CGNAT addresses are rejected so discovery
+/// responses cannot redirect cast control traffic off the local network or at the host itself.
+fn is_lan_cast_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4() {
+                return v4.is_private() || v4.is_link_local();
+            }
+            let seg0 = v6.segments()[0];
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            is_link_local || is_ula
+        }
+    }
+}
+
+/// Validates that a cast description/control URL is an HTTP URL targeting a LAN IP literal.
+fn is_lan_cast_url(url: &str) -> bool {
+    ParsedHttpUrl::parse(url)
+        .ok()
+        .filter(|p| !p.is_https)
+        .and_then(|p| parse_url_host_ip(&p.host))
+        .is_some_and(is_lan_cast_ip)
 }
 
 fn resolve_http_url(base_url: &str, path: &str) -> String {
@@ -1435,5 +1645,110 @@ mod tests {
         assert_eq!(devs[0].id, "cc-99");
         assert_eq!(devs[0].host, "192.168.1.77");
         assert_eq!(devs[0].port, 8009);
+    }
+
+    #[test]
+    fn lan_cast_restrictions_reject_loopback_public_and_non_http() {
+        for allowed in [
+            "192.168.1.20",
+            "10.0.0.5",
+            "172.16.5.4",
+            "169.254.1.2",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.5",
+        ] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(is_lan_cast_ip(ip), "{allowed} should be LAN-scoped");
+        }
+        for rejected in [
+            "127.0.0.1",
+            "8.8.8.8",
+            "100.64.0.1",
+            "224.0.0.251",
+            "0.0.0.0",
+            "::1",
+            "2001:db8::1",
+        ] {
+            let ip: IpAddr = rejected.parse().unwrap();
+            assert!(!is_lan_cast_ip(ip), "{rejected} must be rejected");
+        }
+        assert!(is_lan_cast_url("http://192.168.1.20:1400/desc.xml"));
+        assert!(is_lan_cast_url("http://[fd00::1]:1400/desc.xml"));
+        assert!(!is_lan_cast_url("http://127.0.0.1:1400/desc.xml"));
+        assert!(!is_lan_cast_url("http://8.8.8.8/desc.xml"));
+        assert!(!is_lan_cast_url("https://192.168.1.20/desc.xml"));
+        assert!(!is_lan_cast_url("http://evil.example/desc.xml"));
+    }
+
+    #[test]
+    fn upnp_xml_parses_namespaced_entities_and_filters_cross_origin_services() {
+        let xml = r#"<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">
+  <device>
+    <friendlyName>Living Room &amp; Kitchen TV</friendlyName>
+    <upnp:modelName>Ferrite &lt;Renderer&gt; &#65;</upnp:modelName>
+    <UDN>uuid:device-1234</UDN>
+    <serviceList>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+        <controlURL>/upnp/control/AVTransport</controlURL>
+      </service>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType>
+        <controlURL>http://evil.example/rc.xml</controlURL>
+      </service>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType>
+        <controlURL>http://192.168.1.10:1400/upnp/control/RenderingControl</controlURL>
+      </service>
+    </serviceList>
+  </device>
+</root>"#;
+        let dev = parse_upnp_device_xml(
+            "http://192.168.1.10:1400/desc.xml",
+            xml,
+            Some("http://evil.example/dial.xml".to_string()),
+        )
+        .expect("valid UPnP description");
+        assert_eq!(dev.name, "Living Room & Kitchen TV");
+        assert_eq!(dev.model.as_deref(), Some("Ferrite <Renderer> A"));
+        assert_eq!(dev.id, "uuid:device-1234");
+        assert_eq!(dev.protocol, CastProtocol::Dlna);
+        assert_eq!(
+            dev.control_url.as_deref(),
+            Some("http://192.168.1.10:1400/upnp/control/AVTransport")
+        );
+        // First RenderingControl entry is cross-origin and skipped; the same-origin one wins.
+        assert_eq!(
+            dev.rendering_control_url.as_deref(),
+            Some("http://192.168.1.10:1400/upnp/control/RenderingControl")
+        );
+        assert_eq!(dev.dial_app_url, None);
+
+        assert!(parse_upnp_device_xml(
+            "http://192.168.1.10:1400/desc.xml",
+            "<root><device></root>",
+            None,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn chunked_response_decoder_handles_extensions_trailers_and_malformed_input() {
+        assert_eq!(
+            decode_chunked_body(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n").unwrap(),
+            b"hello world"
+        );
+        assert_eq!(
+            decode_chunked_body(b"4;ext=1\r\nWiki\r\n5\r\npedia\r\n0\r\nX-Trailer: 1\r\n\r\n")
+                .unwrap(),
+            b"Wikipedia"
+        );
+        assert_eq!(decode_chunked_body(b"0\r\n\r\n").unwrap(), b"");
+        assert!(decode_chunked_body(b"zz\r\nbad\r\n").is_err());
+        assert!(decode_chunked_body(b"a\r\nshort").is_err());
+        assert!(decode_chunked_body(b"5\r\nhello").is_err());
+        assert!(decode_chunked_body(b"5\r\nhelloXX").is_err());
     }
 }

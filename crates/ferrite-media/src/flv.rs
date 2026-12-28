@@ -50,8 +50,14 @@ impl FlvDemuxer {
 
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<PipelineEvent> {
         let mut events = Vec::new();
+        self.push_bytes_into(chunk, &mut events);
+        events
+    }
+
+    /// Scratch-buffer variant of [`Self::push_bytes`].
+    pub fn push_bytes_into(&mut self, chunk: &[u8], events: &mut Vec<PipelineEvent>) {
         if chunk.is_empty() {
-            return events;
+            return;
         }
         self.buf.extend_from_slice(chunk);
         let buf = std::mem::take(&mut self.buf);
@@ -60,25 +66,25 @@ impl FlvDemuxer {
         if !self.header_parsed {
             if buf.len() < 13 {
                 self.buf = buf;
-                return events;
+                return;
             }
             if &buf[0..3] != b"FLV" {
                 events.push(PipelineEvent::FallbackToNativePlayer(
                     FallbackReason::UnknownFormat,
                 ));
-                return events;
+                return;
             }
             let data_offset = u32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]) as usize;
             if data_offset < 9 || data_offset > 1024 * 1024 {
                 events.push(PipelineEvent::FallbackToNativePlayer(
                     FallbackReason::UnknownFormat,
                 ));
-                return events;
+                return;
             }
             let total_hdr = data_offset.saturating_add(4);
             if buf.len() < total_hdr {
                 self.buf = buf;
-                return events;
+                return;
             }
             cursor = total_hdr;
             self.header_parsed = true;
@@ -94,7 +100,7 @@ impl FlvDemuxer {
                 events.push(PipelineEvent::FallbackToNativePlayer(
                     FallbackReason::UnknownFormat,
                 ));
-                return events;
+                return;
             }
 
             let full_tag_bytes = 11 + data_size + 4;
@@ -112,8 +118,8 @@ impl FlvDemuxer {
             self.tags_processed += 1;
 
             match tag_type {
-                8 => self.parse_audio_tag(payload, dts_90k, &mut events),
-                9 => self.parse_video_tag(payload, dts_90k, &mut events),
+                8 => self.parse_audio_tag(payload, dts_90k, events),
+                9 => self.parse_video_tag(payload, dts_90k, events),
                 _ => {}
             }
         }
@@ -123,7 +129,6 @@ impl FlvDemuxer {
         } else if cursor < buf.len() {
             self.buf.extend_from_slice(&buf[cursor..]);
         }
-        events
     }
 
     fn unwrap_ms_to_90k(&mut self, raw_ms: u32) -> i64 {
@@ -444,7 +449,7 @@ impl FlvDemuxer {
         let new_format = self.video_format_pending.take();
         events.push(PipelineEvent::VideoFrame(NormalizedVideoFrame {
             codec,
-            avcc_hvcc_data: normalized,
+            avcc_hvcc_data: normalized.into(),
             pts_90k,
             dts_90k,
             is_keyframe,

@@ -1801,3 +1801,29 @@ fn row_to_media_item(st: &mut crate::sqlite::Statement<'_>) -> MediaItemRecord {
         updated_at: st.column_int64(35),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_url_query_secrets_masks_credentials_and_tokens() {
+        let redacted = redact_url_query_secrets(
+            "https://user:pass@example.com/path?api_key=SECRET&X-Plex-Token=TOK&query=keep&token=abc#frag",
+        );
+        assert!(!redacted.contains("user:pass"), "{}", redacted);
+        assert!(!redacted.contains("SECRET"), "{}", redacted);
+        assert!(!redacted.contains("TOK"), "{}", redacted);
+        assert!(!redacted.contains("token=abc"), "{}", redacted);
+        assert!(redacted.contains("https://[redacted]@example.com/path?"), "{}", redacted);
+        assert!(redacted.contains("api_key=[redacted]"), "{}", redacted);
+        assert!(redacted.contains("X-Plex-Token=[redacted]"), "{}", redacted);
+        assert!(redacted.contains("query=keep"), "{}", redacted);
+        assert!(redacted.ends_with("#frag"), "{}", redacted);
+
+        assert_eq!(
+            redact_url_query_secrets("https://example.com/plain?query=1"),
+            "https://example.com/plain?query=1"
+        );
+    }
+}

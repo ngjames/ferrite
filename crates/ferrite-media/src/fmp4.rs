@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 
+use bytes::Bytes;
+
 use crate::audio::{AudioCodec, AudioFormat, NormalizedAudioFrame};
 use crate::pipeline::PipelineEvent;
 use crate::probe::FallbackReason;
@@ -258,21 +260,27 @@ impl Fmp4Demuxer {
 
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<PipelineEvent> {
         let mut events = Vec::new();
+        self.push_bytes_into(chunk, &mut events);
+        events
+    }
+
+    /// Scratch-buffer variant of [`Self::push_bytes`].
+    pub fn push_bytes_into(&mut self, chunk: &[u8], events: &mut Vec<PipelineEvent>) {
         if chunk.is_empty() {
-            return events;
+            return;
         }
         if self.buf.len().saturating_add(chunk.len()) > MAX_FMP4_BUFFER_BYTES {
             self.buf.clear();
             self.pending_moof = None;
             self.active_mdat = None;
             if chunk.len() > MAX_FMP4_BUFFER_BYTES {
-                return events;
+                return;
             }
         }
         self.buf.extend_from_slice(chunk);
 
-        if self.active_mdat.is_some() && !self.drain_active_mdat(&mut events) {
-            return events;
+        if self.active_mdat.is_some() && !self.drain_active_mdat(events) {
+            return;
         }
 
         loop {
@@ -305,7 +313,7 @@ impl Fmp4Demuxer {
                         self.buf.clear();
                         self.pending_moof = None;
                         self.active_mdat = None;
-                        return events;
+                        return;
                     }
                     if total_len != usize::MAX && slice.len() >= total_len {
                         let box_bytes = &self.buf[cursor..cursor + total_len];
@@ -315,7 +323,7 @@ impl Fmp4Demuxer {
                                 &frag,
                                 box_bytes,
                                 header_len,
-                                &mut events,
+                                events,
                             );
                             self.fragments_processed = self.fragments_processed.saturating_add(1);
                         }
@@ -349,7 +357,7 @@ impl Fmp4Demuxer {
                 if total_len > MAX_FMP4_BUFFER_BYTES {
                     self.buf.clear();
                     self.pending_moof = None;
-                    return events;
+                    return;
                 }
                 if slice.len() < total_len {
                     break;
@@ -397,7 +405,7 @@ impl Fmp4Demuxer {
                     self.buf.clear();
                     self.pending_moof = None;
                     self.active_mdat = None;
-                    return events;
+                    return;
                 }
                 cursor += total_len;
             }
@@ -407,14 +415,12 @@ impl Fmp4Demuxer {
             }
 
             if entered_streaming_mdat {
-                if self.drain_active_mdat(&mut events) {
+                if self.drain_active_mdat(events) {
                     continue;
                 }
             }
             break;
         }
-
-        events
     }
 
     fn parse_moov(payload: &[u8]) -> Option<HashMap<u32, TrackInfo>> {
@@ -704,7 +710,7 @@ impl Fmp4Demuxer {
 
                 events.push(PipelineEvent::VideoFrame(NormalizedVideoFrame {
                     codec: format.codec,
-                    avcc_hvcc_data,
+                    avcc_hvcc_data: avcc_hvcc_data.into(),
                     pts_90k: s.pts_90k,
                     dts_90k: s.dts_90k,
                     is_keyframe: is_kf,
@@ -723,7 +729,7 @@ impl Fmp4Demuxer {
                 };
                 events.push(PipelineEvent::AudioFrame(NormalizedAudioFrame {
                     codec: format.codec,
-                    data: sample_bytes.to_vec(),
+                    data: Bytes::copy_from_slice(sample_bytes),
                     pts_90k: s.pts_90k,
                     sample_count: format.samples_per_frame,
                     new_format,

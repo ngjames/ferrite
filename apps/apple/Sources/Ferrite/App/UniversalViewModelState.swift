@@ -162,7 +162,7 @@ public final class UniversalMediaState {
             return
         }
         self.sendToTvServer = server
-        sendToTvStatus = "Portal active on :\(server.port)"
+        sendToTvStatus = "Portal active on :\(server.port) · Pairing code \(server.pairingCode)"
         sendToTvPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(450))

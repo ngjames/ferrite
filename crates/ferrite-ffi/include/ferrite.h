@@ -575,12 +575,19 @@ FerriteSendToTvHandle *ferrite_send_to_tv_start(
 );
 void ferrite_send_to_tv_stop(FerriteSendToTvHandle *handle);
 uint16_t ferrite_send_to_tv_port(const FerriteSendToTvHandle *handle);
+char *ferrite_send_to_tv_pairing_code(const FerriteSendToTvHandle *handle);
 char *ferrite_send_to_tv_poll_commands_json(FerriteSendToTvHandle *handle);
 char *ferrite_send_to_tv_discover_peers_json(uint32_t timeout_ms);
 char *ferrite_send_to_tv_push_json(
     FerriteStoreHandle *store,
     const char *target_endpoint,
     const char *payload_json
+);
+char *ferrite_send_to_tv_push_json_with_code(
+    FerriteStoreHandle *store,
+    const char *target_endpoint,
+    const char *payload_json,
+    const char *pairing_code
 );
 
 // IINA-Style Plugins & Runtime libmpv Detection

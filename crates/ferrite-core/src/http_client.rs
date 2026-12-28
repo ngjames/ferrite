@@ -131,7 +131,10 @@ pub fn execute_http_request_with_options(
     if lower.starts_with("https://") {
         return execute_via_system_curl(req, policy, opts, 0);
     }
-    Err(format!("Unsupported HTTP scheme in URL: {}", req.url))
+    Err(format!(
+        "Unsupported HTTP scheme in URL: {}",
+        crate::library::redact_url_query_secrets(&req.url)
+    ))
 }
 
 fn connect_pinned_addrs(

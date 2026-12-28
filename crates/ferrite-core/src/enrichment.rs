@@ -366,6 +366,28 @@ pub fn enrich_media_item(store: &CatalogStore, item_id: i64) -> Result<String, S
     Ok(out)
 }
 
+/// Builds a TMDB API request. TMDB v4 read access tokens are JWTs and must be sent as a
+/// `Authorization: Bearer` header so they never appear in URLs or proxy logs; legacy v3 API keys
+/// (short hex strings) keep using the `api_key` query parameter.
+fn tmdb_request(url_without_key: String, api_key: &str) -> HttpRequestSpec {
+    let trimmed = api_key.trim();
+    if is_tmdb_v4_token(trimmed) {
+        HttpRequestSpec::get(url_without_key).with_header("Authorization", format!("Bearer {}", trimmed))
+    } else {
+        let sep = if url_without_key.contains('?') { '&' } else { '?' };
+        HttpRequestSpec::get(format!(
+            "{}{}api_key={}",
+            url_without_key,
+            sep,
+            url_encode_component(trimmed)
+        ))
+    }
+}
+
+fn is_tmdb_v4_token(token: &str) -> bool {
+    token.starts_with("eyJ") && token.matches('.').count() == 2
+}
+
 fn fetch_tmdb_metadata(
     store: &CatalogStore,
     item_id: i64,
@@ -377,15 +399,14 @@ fn fetch_tmdb_metadata(
 ) -> Result<String, String> {
     let endpoint = if media_kind == "episode" { "tv" } else { "movie" };
     let mut url = format!(
-        "https://api.themoviedb.org/3/search/{}?api_key={}&query={}&append_to_response=videos",
+        "https://api.themoviedb.org/3/search/{}?query={}&append_to_response=videos",
         endpoint,
-        url_encode_component(api_key),
         url_encode_component(query)
     );
     if let Some(y) = year {
         url.push_str(&format!("&year={}", y));
     }
-    let resp = execute_http_request(&HttpRequestSpec::get(url), policy)?;
+    let resp = execute_http_request(&tmdb_request(url, api_key), policy)?;
     if !resp.is_success() {
         return Err(format!("TMDB HTTP {}", resp.status));
     }
@@ -411,13 +432,8 @@ fn fetch_tmdb_metadata(
 
     let mut trailer_url: Option<String> = None;
     if let Some(ref tid) = tmdb_id {
-        let v_url = format!(
-            "https://api.themoviedb.org/3/{}/{}/videos?api_key={}",
-            endpoint,
-            tid,
-            url_encode_component(api_key)
-        );
-        if let Ok(vr) = execute_http_request(&HttpRequestSpec::get(v_url), policy) {
+        let v_url = format!("https://api.themoviedb.org/3/{}/{}/videos", endpoint, tid);
+        if let Ok(vr) = execute_http_request(&tmdb_request(v_url, api_key), policy) {
             if vr.is_success() {
                 if let Ok(vv) = parse_json(&vr.text_utf8()) {
                     if let Some(arr) = vv.as_object().and_then(|o| o.get("results")).and_then(|r| r.as_array()) {
@@ -800,4 +816,30 @@ fn strip_html_tags(input: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tmdb_request_sends_v4_tokens_as_bearer_and_v3_keys_as_query() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signature";
+        assert!(is_tmdb_v4_token(jwt));
+        assert!(!is_tmdb_v4_token("abc123def456"));
+        assert!(!is_tmdb_v4_token("eyJhbGciOiJIUzI1NiJ9.only-one-dot"));
+        assert!(!is_tmdb_v4_token(""));
+
+        let base = "https://api.themoviedb.org/3/search/movie?query=x";
+        let v4 = tmdb_request(base.to_string(), jwt);
+        assert!(!v4.url.contains("api_key="), "v4 token leaked into URL: {}", v4.url);
+        assert_eq!(v4.url, base);
+        assert!(v4.headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("authorization") && v == &format!("Bearer {}", jwt)
+        }));
+
+        let v3 = tmdb_request(base.to_string(), "abc123def456");
+        assert_eq!(v3.url, format!("{}&api_key=abc123def456", base));
+        assert!(!v3.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
+    }
 }

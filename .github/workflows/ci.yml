@@ -76,6 +76,45 @@ jobs:
           ./target/release/c_abi_smoke
 
   # ============================================================================
+  # Fuzz Smoke Gate (cargo-fuzz): parsers must not panic on arbitrary bytes
+  # ============================================================================
+  fuzz-smoke:
+    name: Fuzz Smoke (parsers, demuxers & rate-controller invariants)
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+    steps:
+      - name: Checkout SHA-256 repository
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --no-tags --depth=1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Cache cargo-fuzz binary, registry & build outputs
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+            fuzz/target
+          key: fuzz-linux-x86_64-${{ hashFiles('fuzz/Cargo.toml') }}
+          restore-keys: |
+            fuzz-linux-x86_64-
+      - name: Install cargo-fuzz
+        run: |
+          command -v cargo-fuzz >/dev/null 2>&1 || cargo install cargo-fuzz --locked
+      - name: Build all fuzz targets
+        run: cargo fuzz build
+      - name: Smoke-run every fuzz target (30s budget each)
+        run: |
+          for target in ts_demuxer ts_session flv_demuxer fmp4_demuxer live_rate upnp_xml mdns hls_manifest subtitles xmltv playlist; do
+            echo "::group::cargo fuzz run $target"
+            cargo fuzz run "$target" -- -max_total_time=30 -rss_limit_mb=2048
+            echo "::endgroup::"
+          done
+
+  # ============================================================================
   # Stage 2: Parallel OS-Specific Tests, Builds & Packaging
   # ============================================================================
   linux-packages:

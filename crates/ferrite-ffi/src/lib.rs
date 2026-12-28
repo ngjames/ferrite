@@ -76,6 +76,8 @@ pub struct FerriteMcpServerHandle {
 pub struct FerriteMediaSessionHandle {
     session: TsMediaSession,
     callbacks: FerriteMediaCallbacks,
+    /// Reused event buffer so each push does not allocate a fresh `Vec<PipelineEvent>`.
+    events_scratch: Vec<PipelineEvent>,
 }
 
 pub struct FerriteHlsSessionHandle {
@@ -614,6 +616,7 @@ pub unsafe extern "C" fn ferrite_media_session_new(
         let handle = Box::new(FerriteMediaSessionHandle {
             session: TsMediaSession::new(url_str, target_buffer_ms),
             callbacks,
+            events_scratch: Vec::with_capacity(16),
         });
         Box::into_raw(handle)
     }))
@@ -666,8 +669,9 @@ pub unsafe extern "C" fn ferrite_media_session_push(
         } else {
             slice::from_raw_parts(chunk_ptr, chunk_len)
         };
-        let events = h.session.push_chunk(chunk);
-        dispatch_pipeline_events(&h.callbacks, &events);
+        h.events_scratch.clear();
+        h.session.push_chunk_into(chunk, &mut h.events_scratch);
+        dispatch_pipeline_events(&h.callbacks, &h.events_scratch);
         0
     }))
     .unwrap_or(-2)
@@ -689,8 +693,9 @@ pub unsafe extern "C" fn ferrite_media_session_push_datagram(
         } else {
             slice::from_raw_parts(datagram_ptr, datagram_len)
         };
-        let events = h.session.push_udp_datagram(dgram);
-        dispatch_pipeline_events(&h.callbacks, &events);
+        h.events_scratch.clear();
+        h.session.push_udp_datagram_into(dgram, &mut h.events_scratch);
+        dispatch_pipeline_events(&h.callbacks, &h.events_scratch);
         0
     }))
     .unwrap_or(-2)
@@ -703,8 +708,9 @@ pub unsafe extern "C" fn ferrite_media_session_flush(handle: *mut FerriteMediaSe
     }
     catch_unwind(AssertUnwindSafe(|| {
         let h = &mut *handle;
-        let events = h.session.flush();
-        dispatch_pipeline_events(&h.callbacks, &events);
+        h.events_scratch.clear();
+        h.session.flush_into(&mut h.events_scratch);
+        dispatch_pipeline_events(&h.callbacks, &h.events_scratch);
         0
     }))
     .unwrap_or(-2)

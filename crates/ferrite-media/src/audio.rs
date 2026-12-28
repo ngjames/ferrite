@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Copyright (c) 2026 James Ng
 
+use bytes::Bytes;
+
 use crate::bitreader::BitReader;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +113,8 @@ pub struct NormalizedAudioFrame {
     pub codec: AudioCodec,
     /// Clean single syncframe (headerless ES for AAC/HE-AAC, raw Opus packet, signed 16/24-bit LE PCM for LPCM,
     /// or full syncframe for AC-3/E-AC-3/Atmos/AC-4/DTS/DTS-HD/FLAC/MP2/MP3/TrueHD).
-    pub data: Vec<u8>,
+    /// Reference-counted so downstream stages and the FFI callbacks can share it without copying.
+    pub data: Bytes,
     pub pts_90k: i64,
     pub sample_count: u32,
     pub new_format: Option<AudioFormat>,
@@ -265,7 +268,7 @@ impl BroadcastAudioFramer {
         let active = self.active_format.as_ref()?;
         Some(NormalizedAudioFrame {
             codec: active.codec,
-            data: raw_aac.to_vec(),
+            data: Bytes::copy_from_slice(raw_aac),
             pts_90k,
             sample_count: active.samples_per_frame,
             new_format: pending_fmt,
@@ -301,7 +304,7 @@ impl BroadcastAudioFramer {
 
         Some(NormalizedAudioFrame {
             codec: AudioCodec::Opus,
-            data: pkt.to_vec(),
+            data: Bytes::copy_from_slice(pkt),
             pts_90k,
             sample_count: samples,
             new_format: new_fmt,
@@ -406,7 +409,7 @@ impl BroadcastAudioFramer {
 
             frames.push(NormalizedAudioFrame {
                 codec,
-                data: raw_aac,
+                data: raw_aac.into(),
                 pts_90k: base_pts_90k + pts_offset_90k,
                 sample_count: spf,
                 new_format,
@@ -502,7 +505,7 @@ impl BroadcastAudioFramer {
                 samples_accum.saturating_mul(90_000) / i64::from(state.sample_rate);
             frames.push(NormalizedAudioFrame {
                 codec: state.codec,
-                data: raw_au,
+                data: raw_au.into(),
                 pts_90k: base_pts_90k.saturating_add(pts_offset_90k),
                 sample_count: state.samples_per_frame,
                 new_format,
@@ -591,7 +594,7 @@ impl BroadcastAudioFramer {
 
                 frames.push(NormalizedAudioFrame {
                     codec: AudioCodec::Ac3,
-                    data: buf[pos..pos + frame_len].to_vec(),
+                    data: Bytes::copy_from_slice(&buf[pos..pos + frame_len]),
                     pts_90k: base_pts_90k + pts_offset_90k,
                     sample_count: 1536,
                     new_format,
@@ -677,7 +680,7 @@ impl BroadcastAudioFramer {
 
                 frames.push(NormalizedAudioFrame {
                     codec,
-                    data: syncframe.to_vec(),
+                    data: Bytes::copy_from_slice(syncframe),
                     pts_90k: base_pts_90k + pts_offset_90k,
                     sample_count,
                     new_format,
@@ -740,7 +743,7 @@ impl BroadcastAudioFramer {
             let pts_offset_90k = (samples_accum * 90_000) / i64::from(sample_rate);
             frames.push(NormalizedAudioFrame {
                 codec: AudioCodec::Ac4,
-                data: buf[pos..pos + total_len].to_vec(),
+                data: Bytes::copy_from_slice(&buf[pos..pos + total_len]),
                 pts_90k: base_pts_90k + pts_offset_90k,
                 sample_count,
                 new_format,
@@ -823,7 +826,7 @@ impl BroadcastAudioFramer {
             let pts_offset_90k = (samples_accum * 90_000) / i64::from(sample_rate);
             frames.push(NormalizedAudioFrame {
                 codec,
-                data: buf[pos..pos + total_len].to_vec(),
+                data: Bytes::copy_from_slice(&buf[pos..pos + total_len]),
                 pts_90k: base_pts_90k + pts_offset_90k,
                 sample_count,
                 new_format,
@@ -886,7 +889,7 @@ impl BroadcastAudioFramer {
             let pts_offset_90k = (samples_accum * 90_000) / i64::from(sr);
             frames.push(NormalizedAudioFrame {
                 codec: AudioCodec::Flac,
-                data: buf[start..end].to_vec(),
+                data: Bytes::copy_from_slice(&buf[start..end]),
                 pts_90k: base_pts_90k + pts_offset_90k,
                 sample_count: block_samples,
                 new_format,
@@ -957,7 +960,7 @@ impl BroadcastAudioFramer {
             let pts_offset_90k = (samples_accum * 90_000) / 48_000;
             frames.push(NormalizedAudioFrame {
                 codec: AudioCodec::Opus,
-                data: opus_pkt.to_vec(),
+                data: Bytes::copy_from_slice(opus_pkt),
                 pts_90k: base_pts_90k + pts_offset_90k,
                 sample_count,
                 new_format,
@@ -995,7 +998,7 @@ impl BroadcastAudioFramer {
         });
         Some(NormalizedAudioFrame {
             codec: AudioCodec::Lpcm,
-            data: pcm_16le[..aligned_len].to_vec(),
+            data: Bytes::copy_from_slice(&pcm_16le[..aligned_len]),
             pts_90k,
             sample_count,
             new_format,
@@ -1081,7 +1084,7 @@ impl BroadcastAudioFramer {
 
         vec![NormalizedAudioFrame {
             codec: AudioCodec::Lpcm,
-            data: pcm_16le,
+            data: pcm_16le.into(),
             pts_90k: base_pts_90k,
             sample_count,
             new_format,
@@ -1136,7 +1139,7 @@ impl BroadcastAudioFramer {
 
         vec![NormalizedAudioFrame {
             codec: AudioCodec::TrueHd,
-            data: buf.to_vec(),
+            data: Bytes::copy_from_slice(buf),
             pts_90k: base_pts_90k,
             sample_count: spf,
             new_format,
@@ -1233,7 +1236,7 @@ impl BroadcastAudioFramer {
 
             frames.push(NormalizedAudioFrame {
                 codec,
-                data: buf[pos..pos + frame_len].to_vec(),
+                data: Bytes::copy_from_slice(&buf[pos..pos + frame_len]),
                 pts_90k: base_pts_90k + pts_offset_90k,
                 sample_count,
                 new_format,

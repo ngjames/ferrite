@@ -72,4 +72,20 @@ class SecurityAuditTests {
         )
         assertEquals("[fe80:0:0:0:0:0:0:1]", CatalogRepository.formatIpHostLiteral(scopedIpv6))
     }
+
+    @Test
+    fun lanDropHostHeaderValidatorAllowsOnlyIpLiteralsAndLocalhost() {
+        assertTrue(LanDropServer.isAllowedHostHeader("127.0.0.1:8765"))
+        assertTrue(LanDropServer.isAllowedHostHeader("192.168.1.10"))
+        assertTrue(LanDropServer.isAllowedHostHeader("192.168.1.10:8765"))
+        assertTrue(LanDropServer.isAllowedHostHeader("[::1]:8765"))
+        assertTrue(LanDropServer.isAllowedHostHeader("localhost:8765"))
+        assertFalse(LanDropServer.isAllowedHostHeader("evil.example:8765"))
+        assertFalse(LanDropServer.isAllowedHostHeader("127.0.0.1.evil.example"))
+        assertFalse(LanDropServer.isAllowedHostHeader("127.0.0.1:notaport"))
+        assertFalse(LanDropServer.isAllowedHostHeader("127.0.0.1:99999"))
+        assertFalse(LanDropServer.isAllowedHostHeader("127.0.0.1@evil.example"))
+        assertFalse(LanDropServer.isAllowedHostHeader(""))
+        assertFalse(LanDropServer.isAllowedHostHeader(null))
+    }
 }

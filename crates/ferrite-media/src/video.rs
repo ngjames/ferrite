@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Copyright (c) 2026 James Ng
 
+use bytes::Bytes;
+
 use crate::bitreader::{unescape_rbsp, BitReader};
 use crate::subtitles::{Cea608Decoder, SubtitleCue};
 
@@ -261,7 +263,8 @@ impl VideoFormat {
 pub struct NormalizedVideoFrame {
     pub codec: VideoCodec,
     /// 4-byte big-endian length-prefixed AVCC / HVCC payload (or raw OBU payload for AV1).
-    pub avcc_hvcc_data: Vec<u8>,
+    /// Reference-counted so downstream stages and the FFI callbacks can share it without copying.
+    pub avcc_hvcc_data: Bytes,
     pub pts_90k: i64,
     pub dts_90k: i64,
     pub is_keyframe: bool,
@@ -624,7 +627,7 @@ impl VideoBitstreamNormalizer {
         let avcc = pack_length_prefixed(&vcl_and_sei_nals);
         Some(NormalizedVideoFrame {
             codec: VideoCodec::H264,
-            avcc_hvcc_data: avcc,
+            avcc_hvcc_data: avcc.into(),
             pts_90k,
             dts_90k,
             is_keyframe,
@@ -776,7 +779,7 @@ impl VideoBitstreamNormalizer {
         let hvcc = pack_length_prefixed(&sample_nals);
         Some(NormalizedVideoFrame {
             codec: VideoCodec::Hevc,
-            avcc_hvcc_data: hvcc,
+            avcc_hvcc_data: hvcc.into(),
             pts_90k,
             dts_90k,
             is_keyframe: is_irap,
@@ -908,7 +911,7 @@ impl VideoBitstreamNormalizer {
 
         Some(NormalizedVideoFrame {
             codec: VideoCodec::Av1,
-            avcc_hvcc_data: data.to_vec(),
+            avcc_hvcc_data: Bytes::copy_from_slice(data),
             pts_90k,
             dts_90k,
             is_keyframe,

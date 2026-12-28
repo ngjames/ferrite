@@ -351,12 +351,27 @@ extension RustCatalogBridge {
     }
 
     public func pushToTvPeer(endpoint: String, url: String, title: String) throws -> String {
+        try pushToTvPeer(endpoint: endpoint, url: url, title: title, pairingCode: nil)
+    }
+
+    public func pushToTvPeer(endpoint: String, url: String, title: String, pairingCode: String?) throws -> String {
         let payload: [String: Any] = ["url": url, "title": title]
         let pjson = String(data: try JSONSerialization.data(withJSONObject: payload), encoding: .utf8) ?? "{}"
         return try withHandleInternal { h in
-            let ptr = endpoint.withCString { ep in
-                pjson.withCString { body in
-                    ferrite_send_to_tv_push_json(h, ep, body)
+            let ptr: UnsafeMutablePointer<CChar>?
+            if let code = pairingCode, !code.isEmpty {
+                ptr = endpoint.withCString { ep in
+                    pjson.withCString { body in
+                        code.withCString { c in
+                            ferrite_send_to_tv_push_json_with_code(h, ep, body, c)
+                        }
+                    }
+                }
+            } else {
+                ptr = endpoint.withCString { ep in
+                    pjson.withCString { body in
+                        ferrite_send_to_tv_push_json(h, ep, body)
+                    }
                 }
             }
             guard let s = rawString(ptr) else {
@@ -408,6 +423,13 @@ public final class RustSendToTvBridge: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard let h = handle else { return 0 }
         return ferrite_send_to_tv_port(h)
+    }
+
+    public var pairingCode: String {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle, let ptr = ferrite_send_to_tv_pairing_code(h) else { return "" }
+        defer { ferrite_string_free(ptr) }
+        return String(cString: ptr)
     }
 
     public func pollCommands() -> [SendToTvCommandRecord] {

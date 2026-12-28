@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(latm_frames.len(), 1);
         assert_eq!(latm_frames[0].codec, AudioCodec::HeAacV2);
         assert_eq!(latm_frames[0].sample_count, 2048);
-        assert_eq!(latm_frames[0].data, vec![0x21, 0x10, 0x04, 0x60]);
+        assert_eq!(&latm_frames[0].data[..], &[0x21, 0x10, 0x04, 0x60]);
         let latm_fmt = latm_frames[0].new_format.as_ref().unwrap();
         assert_eq!(latm_fmt.sample_rate, 48_000);
         assert_eq!(latm_fmt.channels, 2);
@@ -832,7 +832,7 @@ mod tests {
         assert_eq!(lpcm_frames.len(), 1);
         assert_eq!(lpcm_frames[0].codec, AudioCodec::Lpcm);
         assert_eq!(lpcm_frames[0].sample_count, 2);
-        assert_eq!(lpcm_frames[0].data, vec![0x34, 0x12, 0x78, 0x56, 0xBC, 0x9A, 0xF0, 0xDE]);
+        assert_eq!(&lpcm_frames[0].data[..], &[0x34, 0x12, 0x78, 0x56, 0xBC, 0x9A, 0xF0, 0xDE]);
 
         // 6. Multi-track PMT Audio Discovery (`eng` E-AC-3 on PID 0x0102 + `yue` LOAS/LATM HE-AAC v2 on PID 0x0103) & live track switch
         let pat_sec = [
@@ -1073,7 +1073,7 @@ mod tests {
         for (codec, expected_pc, expected_len) in burst_cases {
             let f = NormalizedAudioFrame {
                 codec,
-                data: vec![0x11, 0x22, 0x33, 0x44],
+                data: vec![0x11, 0x22, 0x33, 0x44].into(),
                 pts_90k: 0,
                 sample_count: 1536,
                 new_format: None,

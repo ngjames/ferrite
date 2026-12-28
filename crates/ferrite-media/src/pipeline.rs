@@ -164,6 +164,11 @@ impl LiveRateController {
     }
 
     pub fn compute_rate(&mut self, buffered_ms: f64, dt_secs: f64) -> f32 {
+        // Guard against non-finite telemetry (e.g. a native player reporting NaN while
+        // loading): NaN passes through f32::clamp unchanged and would reach the playback rate.
+        if !buffered_ms.is_finite() || !dt_secs.is_finite() {
+            return 1.00;
+        }
         let error_ms = buffered_ms - self.target_buffer_ms;
         if error_ms.abs() <= self.deadband_ms {
             self.integral_err_ms *= 0.85;
@@ -171,10 +176,15 @@ impl LiveRateController {
         }
 
         let dt = dt_secs.clamp(0.01, 1.0);
-        self.integral_err_ms = (self.integral_err_ms + error_ms * dt).clamp(-2000.0, 2000.0);
-
         let kp = if error_ms < 0.0 { 0.00008 } else { 0.000025 };
         let ki = 0.000004;
+        // Conditional integration (anti-windup): only accumulate the integral term while the
+        // output is not saturated by the rate clamp, so a long underrun cannot wind it up.
+        let candidate = self.integral_err_ms + error_ms * dt;
+        let candidate_rate = 1.0 + kp * error_ms + ki * candidate;
+        if candidate_rate > f64::from(self.min_rate) && candidate_rate < f64::from(self.max_rate) {
+            self.integral_err_ms = candidate.clamp(-2000.0, 2000.0);
+        }
         let adjustment = kp * error_ms + ki * self.integral_err_ms;
         let raw_rate = (1.0 + adjustment) as f32;
         raw_rate.clamp(self.min_rate, self.max_rate)
@@ -186,6 +196,9 @@ enum ActiveDemuxMode {
     MpegTs,
     Flv(FlvDemuxer),
     Fmp4(Fmp4Demuxer),
+    /// Terminal state entered after the session told the caller to hand playback to a
+    /// native fallback player; later chunks are ignored instead of being demuxed twice.
+    FallenBack,
 }
 
 enum ExternalAudioMode {
@@ -761,8 +774,15 @@ impl TsMediaSession {
     /// Feeds an ordered TCP/HTTP chunk (MPEG-TS, HTTP-FLV, or CMAF fMP4).
     pub fn push_chunk(&mut self, chunk: &[u8]) -> Vec<PipelineEvent> {
         let mut events = Vec::new();
-        if chunk.is_empty() {
-            return events;
+        self.push_chunk_into(chunk, &mut events);
+        events
+    }
+
+    /// Same as [`Self::push_chunk`] but appends into a caller-owned buffer so hot paths can
+    /// reuse one allocation across chunks instead of allocating a fresh `Vec` per push.
+    pub fn push_chunk_into(&mut self, chunk: &[u8], events: &mut Vec<PipelineEvent>) {
+        if chunk.is_empty() || matches!(self.mode, ActiveDemuxMode::FallenBack) {
+            return;
         }
         self.bytes_received += chunk.len() as u64;
 
@@ -773,7 +793,7 @@ impl TsMediaSession {
         {
             self.probe_prefix.extend_from_slice(chunk);
             if self.probe_prefix.len() < 16 {
-                return events;
+                return;
             }
             buffered = std::mem::take(&mut self.probe_prefix);
             buffered.as_slice()
@@ -794,9 +814,11 @@ impl TsMediaSession {
                     EngineRoute::NativePlayerFallback(reason)
                         if !matches!(reason, FallbackReason::UnknownFormat) =>
                     {
-                        self.mode = ActiveDemuxMode::MpegTs;
+                        // Terminal: once the caller is told to hand off to a native player,
+                        // later pushes must not keep demuxing in parallel.
+                        self.mode = ActiveDemuxMode::FallenBack;
                         events.push(PipelineEvent::FallbackToNativePlayer(reason));
-                        return events;
+                        return;
                     }
                     _ => {
                         self.mode = ActiveDemuxMode::MpegTs;
@@ -805,87 +827,91 @@ impl TsMediaSession {
             }
         }
 
+        let start = events.len();
         match self.mode {
-            ActiveDemuxMode::Flv(ref mut flv) => {
-                let flv_events = flv.push_bytes(chunk);
-                for ev in flv_events {
-                    match ev {
-                        PipelineEvent::VideoFrame(ref vf) => {
-                            if let Some(ref fmt) = vf.new_format {
-                                self.last_video_format = Some(fmt.clone());
-                            }
-                            self.video_frames_emitted += 1;
-                        }
-                        PipelineEvent::AudioFrame(ref af) => {
-                            if let Some(ref fmt) = af.new_format {
-                                self.last_audio_format = Some(fmt.clone());
-                            }
-                            self.audio_frames_emitted += 1;
-                        }
-                        PipelineEvent::FallbackToNativePlayer(_) => {}
-                    }
-                    events.push(ev);
-                }
-            }
-            ActiveDemuxMode::Fmp4(ref mut fmp4) => {
-                let fmp4_events = fmp4.push_bytes(chunk);
-                for ev in fmp4_events {
-                    match ev {
-                        PipelineEvent::VideoFrame(ref vf) => {
-                            if let Some(ref fmt) = vf.new_format {
-                                self.last_video_format = Some(fmt.clone());
-                            }
-                            self.video_frames_emitted += 1;
-                        }
-                        PipelineEvent::AudioFrame(ref af) => {
-                            if let Some(ref fmt) = af.new_format {
-                                self.last_audio_format = Some(fmt.clone());
-                            }
-                            self.audio_frames_emitted += 1;
-                        }
-                        PipelineEvent::FallbackToNativePlayer(_) => {}
-                    }
-                    events.push(ev);
-                }
-            }
+            ActiveDemuxMode::Flv(ref mut flv) => flv.push_bytes_into(chunk, events),
+            ActiveDemuxMode::Fmp4(ref mut fmp4) => fmp4.push_bytes_into(chunk, events),
             ActiveDemuxMode::Undecided | ActiveDemuxMode::MpegTs => {
-                let demuxed = self.demuxer.push_bytes(chunk);
-                self.process_ts_packets(demuxed, &mut events);
+                let mut demuxed = Vec::new();
+                self.demuxer.push_bytes_into(chunk, &mut demuxed);
+                self.process_ts_packets(&demuxed, events);
+            }
+            ActiveDemuxMode::FallenBack => {}
+        }
+        if matches!(self.mode, ActiveDemuxMode::Flv(_) | ActiveDemuxMode::Fmp4(_)) {
+            self.record_frame_events(&events[start..]);
+        }
+    }
+
+    /// Updates the cached format summaries / counters for frames emitted by the FLV & fMP4
+    /// demuxers (which only push events and do not touch session state themselves).
+    fn record_frame_events(&mut self, new_events: &[PipelineEvent]) {
+        for ev in new_events {
+            match ev {
+                PipelineEvent::VideoFrame(vf) => {
+                    if let Some(ref fmt) = vf.new_format {
+                        self.last_video_format = Some(fmt.clone());
+                    }
+                    self.video_frames_emitted += 1;
+                }
+                PipelineEvent::AudioFrame(af) => {
+                    if let Some(ref fmt) = af.new_format {
+                        self.last_audio_format = Some(fmt.clone());
+                    }
+                    self.audio_frames_emitted += 1;
+                }
+                PipelineEvent::FallbackToNativePlayer(_) => {}
             }
         }
-
-        events
     }
 
     /// Feeds a single UDP or RTP datagram through the 16-bit RTP sequence reorder buffer
     /// into the MPEG-TS demuxer.
     pub fn push_udp_datagram(&mut self, datagram: &[u8]) -> Vec<PipelineEvent> {
         let mut events = Vec::new();
-        if datagram.is_empty() {
-            return events;
+        self.push_udp_datagram_into(datagram, &mut events);
+        events
+    }
+
+    /// Scratch-buffer variant of [`Self::push_udp_datagram`].
+    pub fn push_udp_datagram_into(&mut self, datagram: &[u8], events: &mut Vec<PipelineEvent>) {
+        if datagram.is_empty() || matches!(self.mode, ActiveDemuxMode::FallenBack) {
+            return;
         }
         self.mode = ActiveDemuxMode::MpegTs;
         self.bytes_received += datagram.len() as u64;
 
+        let mut demuxed = Vec::new();
         for ordered_ts in self.rtp_reorder.push_datagram(datagram) {
-            let demuxed = self.demuxer.push_bytes(&ordered_ts);
-            self.process_ts_packets(demuxed, &mut events);
+            demuxed.clear();
+            self.demuxer.push_bytes_into(&ordered_ts, &mut demuxed);
+            self.process_ts_packets(&demuxed, events);
         }
-        events
     }
 
     pub fn flush(&mut self) -> Vec<PipelineEvent> {
+        let mut events = Vec::new();
+        self.flush_into(&mut events);
+        events
+    }
+
+    /// Scratch-buffer variant of [`Self::flush`].
+    pub fn flush_into(&mut self, events: &mut Vec<PipelineEvent>) {
+        if matches!(self.mode, ActiveDemuxMode::FallenBack) {
+            return;
+        }
         if let ActiveDemuxMode::Fmp4(ref mut fmp4) = self.mode {
             fmp4.finish_segment();
         }
-        let mut events = Vec::new();
+        let mut demuxed = Vec::new();
         for ordered_ts in self.rtp_reorder.flush() {
-            let demuxed = self.demuxer.push_bytes(&ordered_ts);
-            self.process_ts_packets(demuxed, &mut events);
+            demuxed.clear();
+            self.demuxer.push_bytes_into(&ordered_ts, &mut demuxed);
+            self.process_ts_packets(&demuxed, events);
         }
-        let demuxed = self.demuxer.flush();
-        self.process_ts_packets(demuxed, &mut events);
-        events
+        demuxed.clear();
+        self.demuxer.flush_into(&mut demuxed);
+        self.process_ts_packets(&demuxed, events);
     }
 
     pub fn compute_recommended_rate(&mut self, buffered_ms: f64, dt_secs: f64) -> f32 {
@@ -919,7 +945,7 @@ impl TsMediaSession {
         self.audio_frames_emitted
     }
 
-    fn process_ts_packets(&mut self, packets: Vec<DemuxPacket>, events: &mut Vec<PipelineEvent>) {
+    fn process_ts_packets(&mut self, packets: &[DemuxPacket], events: &mut Vec<PipelineEvent>) {
         let mut drained_captions = Vec::new();
         let mut teletext_cues = Vec::new();
 
@@ -937,12 +963,12 @@ impl TsMediaSession {
                         Some(ref mut vn) => vn,
                         None => self
                             .video_norm
-                            .insert(VideoBitstreamNormalizer::new(codec)),
+                            .insert(VideoBitstreamNormalizer::new(*codec)),
                     };
-                    if is_dolby_vision || dv_profile.is_some() {
-                        norm.set_dolby_vision_hint(dv_profile);
+                    if *is_dolby_vision || dv_profile.is_some() {
+                        norm.set_dolby_vision_hint(*dv_profile);
                     }
-                    if let Some(frame) = norm.push_annex_b_access_unit(&payload, pts_90k, dts_90k) {
+                    if let Some(frame) = norm.push_annex_b_access_unit(payload, *pts_90k, *dts_90k) {
                         if let Some(ref fmt) = frame.new_format {
                             self.last_video_format = Some(fmt.clone());
                         }
@@ -956,7 +982,7 @@ impl TsMediaSession {
                     pts_90k,
                     payload,
                 } => {
-                    for aframe in self.audio_framer.push_pes(codec, &payload, pts_90k) {
+                    for aframe in self.audio_framer.push_pes(*codec, payload, *pts_90k) {
                         if let Some(ref fmt) = aframe.new_format {
                             self.last_audio_format = Some(fmt.clone());
                         }
@@ -970,11 +996,11 @@ impl TsMediaSession {
                     teletext_page,
                     payload,
                 } => {
-                    if format == SubtitleFormat::Teletext {
-                        if let Some(page) = teletext_page {
+                    if *format == SubtitleFormat::Teletext {
+                        if let Some(page) = *teletext_page {
                             self.teletext_dec.set_target_page(page);
                         }
-                        teletext_cues.extend(self.teletext_dec.push_pes_payload(&payload, pts_90k));
+                        teletext_cues.extend(self.teletext_dec.push_pes_payload(payload, *pts_90k));
                     }
                 }
                 DemuxPacket::UnsupportedCodec { description, .. } => {
@@ -991,5 +1017,77 @@ impl TsMediaSession {
         for cue in teletext_cues {
             self.enqueue_subtitle_cue(cue);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_rate_controller_guards_non_finite_telemetry() {
+        let mut ctrl = LiveRateController::new(1500.0);
+        assert_eq!(ctrl.compute_rate(f64::NAN, 0.5), 1.0);
+        assert_eq!(ctrl.compute_rate(f64::INFINITY, 0.5), 1.0);
+        assert_eq!(ctrl.compute_rate(f64::NEG_INFINITY, 0.5), 1.0);
+        assert_eq!(ctrl.compute_rate(1500.0, f64::NAN), 1.0);
+        assert_eq!(ctrl.compute_rate(1500.0, f64::INFINITY), 1.0);
+        assert_eq!(ctrl.compute_rate(f64::NAN, f64::NAN), 1.0);
+        assert_eq!(ctrl.integral_err_ms, 0.0);
+    }
+
+    #[test]
+    fn live_rate_controller_bounds_output_and_has_no_integral_windup() {
+        let mut ctrl = LiveRateController::new(1000.0);
+        let min = ctrl.min_rate;
+        let max = ctrl.max_rate;
+
+        // Sustained deep underrun saturates at min_rate; the integral must stay unwound.
+        for _ in 0..10_000 {
+            let rate = ctrl.compute_rate(0.0, 1.0);
+            assert!(rate.is_finite());
+            assert!(rate >= min && rate <= max);
+        }
+        assert_eq!(ctrl.integral_err_ms, 0.0);
+        assert_eq!(ctrl.compute_rate(0.0, 1.0), min);
+
+        // Sustained overrun saturates at max_rate; the integral must stay unwound.
+        for _ in 0..10_000 {
+            let rate = ctrl.compute_rate(60_000.0, 1.0);
+            assert!(rate.is_finite());
+            assert!(rate >= min && rate <= max);
+        }
+        assert_eq!(ctrl.integral_err_ms, 0.0);
+        assert_eq!(ctrl.compute_rate(60_000.0, 1.0), max);
+
+        // Inside the linear band the integral still accumulates.
+        let mut mid = LiveRateController::new(1000.0);
+        let rate = mid.compute_rate(1200.0, 0.5);
+        assert!(rate > 1.0 && rate <= mid.max_rate, "rate {rate}");
+        assert!(mid.integral_err_ms > 0.0 && mid.integral_err_ms <= 2000.0);
+    }
+
+    #[test]
+    fn fallen_back_session_emits_fallback_once_and_ignores_later_chunks() {
+        let mut session = TsMediaSession::new("https://example.com/movie.mp4", 1500.0);
+        let mut events = Vec::new();
+        let mp4_probe = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
+        session.push_chunk_into(mp4_probe, &mut events);
+        assert_eq!(events.len(), 1, "expected exactly one fallback event");
+        assert!(matches!(
+            events[0],
+            PipelineEvent::FallbackToNativePlayer(FallbackReason::DirectMp4Vod)
+        ));
+        assert!(matches!(session.mode, ActiveDemuxMode::FallenBack));
+        let bytes_after_fallback = session.bytes_received;
+
+        // The fallback mode is terminal: later pushes/flushes do nothing at all.
+        events.clear();
+        session.push_chunk_into(&[0x47u8; 188 * 3], &mut events);
+        session.flush_into(&mut events);
+        assert!(events.is_empty());
+        assert_eq!(session.bytes_received, bytes_after_fallback);
+        assert_eq!(session.video_frames_emitted, 0);
+        assert_eq!(session.audio_frames_emitted, 0);
     }
 }
