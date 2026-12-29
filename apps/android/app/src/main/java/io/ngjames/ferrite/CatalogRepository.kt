@@ -535,9 +535,14 @@ class CatalogRepository(context: Context) : Closeable {
     fun verifyParentalPin(pin: String): Boolean = NativeBridge.nativeParentalVerifyPin(handle, pin)
     fun discoverSendToTvPeers(timeoutMs: Int = 900): JSONArray =
         JSONArray(NativeBridge.nativeSendToTvDiscoverPeersJson(timeoutMs))
-    fun pushToTvPeer(endpoint: String, url: String, title: String): String {
+    fun pushToTvPeer(endpoint: String, url: String, title: String, pairingCode: String? = null): String {
         val body = JSONObject().put("url", url).put("title", title).toString()
-        return NativeBridge.nativeSendToTvPushJson(handle, endpoint, body)
+        val code = pairingCode?.trim().orEmpty()
+        return if (code.isEmpty()) {
+            NativeBridge.nativeSendToTvPushJson(handle, endpoint, body)
+        } else {
+            NativeBridge.nativeSendToTvPushJsonWithCode(handle, endpoint, body, code)
+        }
     }
     fun listPlugins(): JSONArray = JSONArray(NativeBridge.nativePluginsListJson(handle))
     fun setPluginEnabled(identifier: String, enabled: Boolean): Int =

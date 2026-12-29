@@ -139,6 +139,7 @@ const IDM_MODE_SETTINGS: usize = 6006;
 const IDM_MODE_VIDEO: usize = 6007;
 
 const VK_BACK: WPARAM = 0x08;
+const VK_RETURN: WPARAM = 0x0D;
 const VK_SHIFT: i32 = 0x10;
 const VK_CONTROL: i32 = 0x11;
 const VK_ESCAPE: WPARAM = 0x1B;
@@ -2947,7 +2948,7 @@ unsafe extern "system" fn wnd_proc(
                 WorkspaceMode::TvGuide => rt.app.tv_guide_rows.len(),
                 WorkspaceMode::Shares => rt.app.shares.len(),
                 WorkspaceMode::Plugins => rt.app.plugins.len(),
-                WorkspaceMode::Settings => 34,
+                WorkspaceMode::Settings => 35,
             };
             if count > 0 {
                 if delta < 0 && rt.app.channel_scroll + 1 < count {
@@ -3047,6 +3048,7 @@ unsafe extern "system" fn wnd_proc(
                             rt.app.workspace_mode = *m;
                             rt.app.channel_scroll = 0;
                             rt.app.is_searching = false;
+                            rt.app.is_editing_tv_pairing_code = false;
                             if *m == WorkspaceMode::LiveTv {
                                 rt.app.reload_channels();
                             } else {
@@ -3371,6 +3373,20 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_CHAR => {
+            if rt.app.is_editing_tv_pairing_code {
+                let ch = (w_param as u32) as u16;
+                if ch == (VK_BACK as u16) {
+                    rt.app.tv_pairing_code.pop();
+                } else if ch >= 32 {
+                    if let Some(c) = char::from_u32(ch as u32) {
+                        if c.is_ascii_digit() && rt.app.tv_pairing_code.len() < 6 {
+                            rt.app.tv_pairing_code.push(c);
+                        }
+                    }
+                }
+                InvalidateRect(hwnd, ptr::null(), 0);
+                return 0;
+            }
             if rt.app.is_searching {
                 let ch = (w_param as u32) as u16;
                 if ch == (VK_BACK as u16) {
@@ -3398,6 +3414,37 @@ unsafe extern "system" fn wnd_proc(
         WM_KEYDOWN => {
             let ctrl = (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
             let shift = (GetKeyState(VK_SHIFT) as u16 & 0x8000) != 0;
+            if rt.app.is_editing_tv_pairing_code {
+                if w_param == VK_ESCAPE {
+                    rt.app.is_editing_tv_pairing_code = false;
+                    rt.app.tv_pairing_code.clear();
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                    return 0;
+                }
+                if w_param == VK_RETURN {
+                    rt.app.tv_pairing_code = rt.app.tv_pairing_code.trim().to_string();
+                    rt.app.is_editing_tv_pairing_code = false;
+                    rt.show_toast(if rt.app.tv_pairing_code.is_empty() {
+                        "TV pairing code cleared".to_string()
+                    } else {
+                        "TV pairing code saved for this session".to_string()
+                    });
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                    return 0;
+                }
+                if ctrl && (w_param as u8 as char) == 'V' {
+                    if let Some(clip) = read_clipboard_string(hwnd) {
+                        let digits: String = clip
+                            .chars()
+                            .filter(|c| c.is_ascii_digit())
+                            .take(6)
+                            .collect();
+                        rt.app.tv_pairing_code = digits;
+                    }
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                    return 0;
+                }
+            }
             if rt.app.is_searching && w_param == VK_ESCAPE {
                 rt.app.is_searching = false;
                 rt.app.search_query.clear();

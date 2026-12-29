@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
 public struct SettingsTabView: View {
     @Bindable public var viewModel: AppViewModel
     @State private var parentalPinInput = ""
+    @State private var peerPairingCodes: [String: String] = [:]
     @State private var backupStatus: String?
     #if os(iOS)
     @State private var showExportDoc = false
@@ -526,14 +527,26 @@ public struct SettingsTabView: View {
                         Text(peer.endpointUrl).font(.caption2).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    TextField("Pairing code", text: Binding(
+                        get: { peerPairingCodes[peer.id] ?? "" },
+                        set: { peerPairingCodes[peer.id] = $0 }
+                    ))
+                    .font(.caption.monospaced())
+                    .frame(width: 96)
                     Button("Send Current") {
                         guard let ch = viewModel.player.currentChannel else {
                             backupStatus = "Start playing a video or channel first"
                             return
                         }
                         let cat = viewModel.catalog
+                        let code = (peerPairingCodes[peer.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                         Task.detached {
-                            let res = (try? cat?.pushToTvPeer(endpoint: peer.endpointUrl, url: ch.activeUrl, title: ch.name)) != nil
+                            let res = (try? cat?.pushToTvPeer(
+                                endpoint: peer.endpointUrl,
+                                url: ch.activeUrl,
+                                title: ch.name,
+                                pairingCode: code.isEmpty ? nil : code
+                            )) != nil
                             await MainActor.run {
                                 backupStatus = res ? "Sent '\(ch.name)' to \(peer.name)" : "Failed sending to \(peer.name)"
                             }

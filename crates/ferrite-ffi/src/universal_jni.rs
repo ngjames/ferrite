@@ -13,7 +13,8 @@ use ferrite_core::json::{parse_json, push_json_str};
 use ferrite_core::{
     discover_ferrite_peers, download_opensubtitles_content, enrich_media_item,
     parse_plugin_manifest, pull_cloud_sync, push_cloud_sync, push_payload_to_tv,
-    resolve_skip_segments, scan_share_into_store, search_opensubtitles, trakt_scrobble,
+    push_payload_to_tv_with_code, resolve_skip_segments, scan_share_into_store,
+    search_opensubtitles, trakt_scrobble,
     trigger_plugin_action,
 };
 
@@ -810,6 +811,32 @@ pub unsafe extern "C" fn Java_io_ngjames_ferrite_NativeBridge_nativeSendToTvPush
         }
     }))
     .unwrap_or_else(|_| jni_err(env, "panic_in_send_to_tv_push"))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_io_ngjames_ferrite_NativeBridge_nativeSendToTvPushJsonWithCode(
+    env: JNIEnv,
+    _cls: JClass,
+    store_handle: JLong,
+    target_endpoint: JString,
+    payload_json: JString,
+    pairing_code: JString,
+) -> JString {
+    if store_handle == 0 { return jni_err(env, "null_store"); }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(ep) = jni_get_str(env, target_endpoint) else { return jni_err(env, "missing_endpoint"); };
+        let Some(body) = jni_get_str(env, payload_json) else { return jni_err(env, "missing_payload"); };
+        let code = jni_get_str(env, pairing_code)
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty());
+        let boxed = &*(store_handle as *const JniStoreBox);
+        let Ok(store) = boxed.store.lock() else { return jni_err(env, "store_poisoned"); };
+        match push_payload_to_tv_with_code(&store, &ep, &body, code.as_deref()) {
+            Ok(j) => jni_new_str(env, &j),
+            Err(e) => jni_err(env, &e),
+        }
+    }))
+    .unwrap_or_else(|_| jni_err(env, "panic_in_send_to_tv_push_with_code"))
 }
 
 #[no_mangle]

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferrite_core::{
-    discover_ferrite_peers, pull_cloud_sync, push_cloud_sync, push_payload_to_tv,
+    discover_ferrite_peers, pull_cloud_sync, push_cloud_sync, push_payload_to_tv_with_code,
     CastDevice, CastManager, CatalogStore, ChannelProgrammeRecord, ChannelRecord, GroupSummary,
     MediaItemRecord, MediaShareRecord, NetworkPolicy, NowPlayingItem, PlaylistSummary,
     PluginRecord, SendToTvCommand, SendToTvServer, SmartRouter, StreamRoute, TvGuideChannelRow,
@@ -715,6 +715,8 @@ pub struct WinAppState {
     pub send_to_tv_server: Option<SendToTvServer>,
     pub send_to_tv_enabled: bool,
     pub send_to_tv_port: u16,
+    pub tv_pairing_code: String,
+    pub is_editing_tv_pairing_code: bool,
     pub workspace_mode: WorkspaceMode,
     pub engine_preference: String,
     pub hdr_preference: String,
@@ -848,6 +850,8 @@ impl WinAppState {
             send_to_tv_server: None,
             send_to_tv_enabled: false,
             send_to_tv_port: settings.send_to_tv_port,
+            tv_pairing_code: String::new(),
+            is_editing_tv_pairing_code: false,
             workspace_mode: WorkspaceMode::LiveTv,
             engine_preference: settings.engine_preference,
             hdr_preference: settings.hdr_preference,
@@ -1411,6 +1415,19 @@ impl WinAppState {
                 "34. Navigation Sidebar Width : {} px (drag divider or click)",
                 self.sidebar_width
             ),
+            format!(
+                "35. Send to TV Pairing Code : {}",
+                if self.is_editing_tv_pairing_code {
+                    format!(
+                        "{} (typing — Enter to save, Esc to cancel)",
+                        self.tv_pairing_code
+                    )
+                } else if self.tv_pairing_code.is_empty() {
+                    "(not set — click to enter)".to_string()
+                } else {
+                    self.tv_pairing_code.clone()
+                }
+            ),
         ]
     }
 
@@ -1461,6 +1478,7 @@ impl WinAppState {
         backup_path: &Path,
         inbox_dir: &Path,
     ) -> Option<String> {
+        self.is_editing_tv_pairing_code = idx == 34;
         let msg = match idx {
             0 => {
                 self.set_send_to_tv_enabled(!self.send_to_tv_enabled, inbox_dir.to_path_buf());
@@ -1495,11 +1513,19 @@ impl WinAppState {
                         payload.push_str(",\"title\":");
                         ferrite_core::json::push_json_str(&mut payload, &title);
                         payload.push_str(",\"positionMs\":0}");
+                        let code = self.tv_pairing_code.trim().to_string();
                         let res = self
                             .store
                             .lock()
                             .map_err(|e| e.to_string())
-                            .and_then(|g| push_payload_to_tv(&g, &peer.endpoint_url, &payload));
+                            .and_then(|g| {
+                                push_payload_to_tv_with_code(
+                                    &g,
+                                    &peer.endpoint_url,
+                                    &payload,
+                                    if code.is_empty() { None } else { Some(code.as_str()) },
+                                )
+                            });
                         match res {
                             Ok(_) => format!("Sent '{}' to {}", title, peer.name),
                             Err(e) => format!("Send to TV error: {}", e),
@@ -1841,6 +1867,7 @@ impl WinAppState {
                 self.set_sidebar_width(next, true);
                 format!("Sidebar Width: {} px", next)
             }
+            34 => "Type the 6-digit pairing code shown on the target TV. Press Enter to save or Esc to cancel.".to_string(),
             _ => return None,
         };
         Some(msg)
@@ -2754,7 +2781,7 @@ mod tests {
         let mut app = WinAppState::open(None).expect("in-memory WinAppState");
         assert_eq!(app.workspace_mode, WorkspaceMode::LiveTv);
         assert!(!app.send_to_tv_enabled);
-        assert_eq!(app.settings_rows(false, "backup.json").len(), 34);
+        assert_eq!(app.settings_rows(false, "backup.json").len(), 35);
 
         // Subtitle customization rows (26..31)
         app.activate_settings_row(26, Path::new("b.json"), Path::new("in"));
@@ -2763,6 +2790,12 @@ mod tests {
         assert_eq!(app.subtitle_style, "outline");
         app.activate_settings_row(31, Path::new("b.json"), Path::new("in"));
         assert_eq!(app.subtitle_position, "middle");
+
+        // Pairing code row (34) enters edit mode for the session-only peer push code
+        app.activate_settings_row(34, Path::new("b.json"), Path::new("in"));
+        assert!(app.is_editing_tv_pairing_code);
+        app.activate_settings_row(33, Path::new("b.json"), Path::new("in"));
+        assert!(!app.is_editing_tv_pairing_code);
 
         // M3U8 resolution cap (default Auto = 0) & Sidebar width rows (32..33)
         assert_eq!(app.hls_max_height, 0);

@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -2402,11 +2403,25 @@ class MainActivity : AppCompatActivity() {
                 Triple("MCP Server & Bearer Auth", mcpBadge) {
                     showMcpServerDialog()
                 },
-                Triple("Send to TV (Discover LAN Ferrite TVs)", "Scan") {
-                    uiScope.launch(Dispatchers.IO) {
-                        val peers = catalog.discoverSendToTvPeers()
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(this@MainActivity, "Found ${peers.length()} Ferrite TV receiver(s)", Toast.LENGTH_SHORT).show()
+                Triple("Send to TV (Discover LAN Ferrite TVs)", "Push") {
+                    val url = player.currentMediaUrl ?: player.currentChannel?.activeUrl ?: ""
+                    val title = player.currentMediaTitle ?: player.currentChannel?.name ?: "Ferrite Stream"
+                    if (url.isEmpty()) {
+                        Toast.makeText(this@MainActivity, "Play a channel or video first", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this@MainActivity, "Scanning for LAN Ferrite TVs…", Toast.LENGTH_SHORT).show()
+                        uiScope.launch(Dispatchers.IO) {
+                            val peers = runCatching { catalog.discoverSendToTvPeers() }.getOrElse { JSONArray() }
+                            withContext(Dispatchers.Main) {
+                                if (peers.length() == 0) {
+                                    showSendToTvMessage(
+                                        "Send to TV",
+                                        "No LAN Ferrite TV peers discovered. Check that the TV is on the same Wi-Fi and Send to TV is ON."
+                                    )
+                                } else {
+                                    showPickTvPeerDialog(peers, url, title)
+                                }
+                            }
                         }
                     }
                 },
@@ -2806,6 +2821,110 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showPickTvPeerDialog(peers: JSONArray, url: String, title: String) {
+        val names = Array(peers.length()) { i ->
+            val p = peers.getJSONObject(i)
+            val name = p.optString("name", "Ferrite TV")
+            val endpoint = p.optString("endpointUrl", "")
+            if (endpoint.isEmpty()) name else "$name\n$endpoint"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Choose LAN TV")
+            .setItems(names) { _, which ->
+                val peer = peers.getJSONObject(which)
+                showSendToTvPairingDialog(
+                    peerName = peer.optString("name", "Ferrite TV"),
+                    endpoint = peer.optString("endpointUrl", ""),
+                    url = url,
+                    title = title
+                )
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showSendToTvPairingDialog(
+        peerName: String,
+        endpoint: String,
+        url: String,
+        title: String,
+        error: String? = null
+    ) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        if (!error.isNullOrBlank()) {
+            val errLabel = TextView(this).apply {
+                text = error
+                setTextColor(Color.parseColor("#F59E0B"))
+                textSize = 13f
+            }
+            box.addView(errLabel)
+        }
+        val codeIn = EditText(this).apply {
+            hint = "6-digit pairing code shown on the TV"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf<InputFilter>(InputFilter.LengthFilter(6))
+        }
+        box.addView(codeIn)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Send to $peerName")
+            .setMessage("Enter the 6-digit pairing code shown on the TV.")
+            .setView(box)
+            .setPositiveButton("Send", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val code = codeIn.text.toString().trim()
+                if (!Regex("\\d{6}").matches(code)) {
+                    codeIn.error = "Enter the 6-digit pairing code shown on the TV"
+                    return@setOnClickListener
+                }
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+                uiScope.launch(Dispatchers.IO) {
+                    val result = runCatching {
+                        catalog.pushToTvPeer(
+                            endpoint = endpoint,
+                            url = url,
+                            title = title,
+                            pairingCode = code
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        dialog.dismiss()
+                        result.onSuccess { res ->
+                            val obj = runCatching { JSONObject(res) }.getOrNull()
+                            if (obj != null && obj.has("error")) {
+                                showSendToTvPairingDialog(peerName, endpoint, url, title, obj.getString("error"))
+                            } else {
+                                Toast.makeText(this@MainActivity, "Sent '$title' to $peerName", Toast.LENGTH_SHORT).show()
+                            }
+                        }.onFailure { err ->
+                            showSendToTvPairingDialog(
+                                peerName,
+                                endpoint,
+                                url,
+                                title,
+                                err.message ?: "Send to TV failed"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showSendToTvMessage(title: String, message: String) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("OK", null)
             .show()
     }
 

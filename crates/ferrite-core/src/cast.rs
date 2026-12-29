@@ -700,7 +700,9 @@ pub fn parse_upnp_device_xml(
     let mut capture: Option<(UpnpCaptureField, String)> = None;
 
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    // Keep text untrimmed so character references split Text events without
+    // dropping the spaces around them; values are trimmed on End instead.
+    reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
     loop {
         match reader.read_event_into(&mut buf) {
@@ -735,6 +737,10 @@ pub fn parse_upnp_device_xml(
                         acc.push_str(entity);
                     } else if let Ok(Some(ch)) = e.resolve_char_ref() {
                         acc.push(ch);
+                    } else {
+                        acc.push('&');
+                        acc.push_str(e.as_ref());
+                        acc.push(';');
                     }
                 }
             }
