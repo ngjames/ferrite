@@ -23,7 +23,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferrite_core::{
     build_xtream_api_urls, classify_stream_protocol, discover_ferrite_peers, pull_cloud_sync,
-    push_cloud_sync, push_payload_to_tv, scan_local_directory, scan_share_into_store, CastDevice,
+    push_cloud_sync, push_payload_to_tv_with_code, scan_local_directory, scan_share_into_store,
+    CastDevice,
     CastManager, CastProtocol, CatalogStore, ChannelProgrammeRecord, ChannelRecord, GroupSummary,
     IpStackMode, McpPlayerSnapshot, McpServer, MediaItemRecord, MediaShareRecord, NetworkPolicy,
     NowPlayingItem, PluginRecord, SendToTvServer, StreamRoute, SystemMetricsSampler,
@@ -529,6 +530,7 @@ struct LinuxGuiContext {
     send_to_tv_server: Option<SendToTvServer>,
     send_to_tv_enabled: bool,
     send_to_tv_port: u16,
+    tv_pairing_code: String,
     player: LinuxHybridPlayer,
     sys_sampler: SystemMetricsSampler,
     is_playing: bool,
@@ -602,6 +604,7 @@ struct LinuxGuiContext {
     epg_box: *mut GtkWidget,
     settings_outer_scroll: *mut GtkWidget,
     settings_listbox: *mut GtkWidget,
+    tv_pairing_code_entry: *mut GtkWidget,
     fullscreen_btn: *mut GtkWidget,
     import_entry: *mut GtkWidget,
     search_entry: *mut GtkWidget,
@@ -805,6 +808,7 @@ pub fn run_linux_desktop_app() -> Result<(), String> {
         send_to_tv_server: None,
         send_to_tv_enabled: false,
         send_to_tv_port: settings.send_to_tv_port,
+        tv_pairing_code: String::new(),
         player: LinuxHybridPlayer::new(),
         sys_sampler: SystemMetricsSampler::new(),
         is_playing: false,
@@ -877,6 +881,7 @@ pub fn run_linux_desktop_app() -> Result<(), String> {
         epg_box: ptr::null_mut(),
         settings_outer_scroll: ptr::null_mut(),
         settings_listbox: ptr::null_mut(),
+        tv_pairing_code_entry: ptr::null_mut(),
         fullscreen_btn: ptr::null_mut(),
         import_entry: ptr::null_mut(),
         search_entry: ptr::null_mut(),
@@ -1566,6 +1571,24 @@ unsafe extern "C" fn on_app_activate(app: *mut GtkApplication, user_data: *mut c
     (gtk.gtk_label_set_xalign)(settings_hdr, 0.0);
     (gtk.gtk_box_append)(settings_center_col, settings_hdr);
 
+    let tv_code_entry = (gtk.gtk_entry_new)();
+    (gtk.gtk_entry_set_placeholder_text)(
+        tv_code_entry,
+        CString::new("TV pairing code (6 digits, for Send to TV peer push)")
+            .unwrap()
+            .as_ptr(),
+    );
+    ctx.tv_pairing_code_entry = tv_code_entry;
+    (gtk.g_signal_connect_data)(
+        tv_code_entry as *mut c_void,
+        CString::new("changed").unwrap().as_ptr(),
+        on_tv_pairing_code_changed as *const c_void,
+        user_data,
+        ptr::null(),
+        0,
+    );
+    (gtk.gtk_box_append)(settings_center_col, tv_code_entry);
+
     let settings_lb = (gtk.gtk_list_box_new)();
     ctx.settings_listbox = settings_lb;
     (gtk.g_signal_connect_data)(
@@ -2252,6 +2275,14 @@ unsafe fn refresh_channels_list(gtk: &GtkApi, ctx: &mut LinuxGuiContext) {
                     "35. Subtitle Position : {}",
                     ctx.subtitle_position.to_uppercase()
                 ),
+                format!(
+                    "36. Send to TV Pairing Code : {} (edit the field above)",
+                    if ctx.tv_pairing_code.is_empty() {
+                        "(not set)".to_string()
+                    } else {
+                        ctx.tv_pairing_code.clone()
+                    }
+                ),
             ];
             for r in rows {
                 append_pane_row_to(gtk, ctx.settings_listbox, &r);
@@ -2589,6 +2620,22 @@ unsafe extern "C" fn on_mcp_toggle_clicked(_btn: *mut GtkWidget, user_data: *mut
     );
 }
 
+unsafe extern "C" fn on_tv_pairing_code_changed(entry: *mut GtkWidget, user_data: *mut c_void) {
+    let Ok(gtk) = GtkApi::get() else { return };
+    let ctx = &mut *(user_data as *mut LinuxGuiContext);
+    let ptr = (gtk.gtk_editable_get_text)(entry);
+    let raw = if ptr.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(ptr).to_string_lossy().into_owned()
+    };
+    ctx.tv_pairing_code = raw
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .take(6)
+        .collect();
+}
+
 unsafe extern "C" fn on_search_changed(entry: *mut GtkWidget, user_data: *mut c_void) {
     let Ok(gtk) = GtkApi::get() else { return };
     let ctx = &mut *(user_data as *mut LinuxGuiContext);
@@ -2742,11 +2789,19 @@ unsafe fn handle_settings_row_click(gtk: &GtkApi, ctx: &mut LinuxGuiContext, idx
                     payload.push_str(",\"title\":");
                     ferrite_core::json::push_json_str(&mut payload, &title);
                     payload.push_str(",\"positionMs\":0}");
+                    let code = ctx.tv_pairing_code.trim().to_string();
                     let res = ctx
                         .store
                         .lock()
                         .map_err(|e| e.to_string())
-                        .and_then(|g| push_payload_to_tv(&g, &peer.endpoint_url, &payload));
+                        .and_then(|g| {
+                            push_payload_to_tv_with_code(
+                                &g,
+                                &peer.endpoint_url,
+                                &payload,
+                                if code.is_empty() { None } else { Some(code.as_str()) },
+                            )
+                        });
                     match res {
                         Ok(_) => set_status_label(gtk, ctx, &format!("Sent '{}' to {}", title, peer.name)),
                         Err(e) => set_status_label(gtk, ctx, &format!("Send to TV error: {}", e)),

@@ -2402,13 +2402,51 @@ class MainActivity : AppCompatActivity() {
                 Triple("MCP Server & Bearer Auth", mcpBadge) {
                     showMcpServerDialog()
                 },
-                Triple("Send to TV (Discover LAN Ferrite TVs)", "Scan") {
-                    uiScope.launch(Dispatchers.IO) {
-                        val peers = catalog.discoverSendToTvPeers()
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(this@MainActivity, "Found ${peers.length()} Ferrite TV receiver(s)", Toast.LENGTH_SHORT).show()
-                        }
+                Triple("Send to TV (Discover LAN Ferrite TVs)", "Push") {
+                    val codeIn = EditText(this).apply {
+                        hint = "6-digit pairing code shown on the TV"
+                        inputType = InputType.TYPE_CLASS_NUMBER
                     }
+                    AlertDialog.Builder(this)
+                        .setTitle("Send Current to LAN TV")
+                        .setMessage("Enter the pairing code shown on the Ferrite TV.")
+                        .setView(codeIn)
+                        .setPositiveButton("Send") { _, _ ->
+                            val code = codeIn.text.toString().trim().take(6)
+                            val url = player.currentMediaUrl ?: player.currentChannel?.activeUrl ?: ""
+                            val title = player.currentMediaTitle ?: player.currentChannel?.name ?: "Ferrite Stream"
+                            if (url.isEmpty()) {
+                                Toast.makeText(this@MainActivity, "Play a channel or video first", Toast.LENGTH_SHORT).show()
+                            } else {
+                                uiScope.launch(Dispatchers.IO) {
+                                    val msg = runCatching {
+                                        val peers = catalog.discoverSendToTvPeers()
+                                        if (peers.length() == 0) {
+                                            "No LAN Ferrite TV peers discovered"
+                                        } else {
+                                            val peer = peers.getJSONObject(0)
+                                            val peerName = peer.optString("name", "TV")
+                                            val res = catalog.pushToTvPeer(
+                                                endpoint = peer.optString("endpointUrl"),
+                                                url = url,
+                                                title = title,
+                                                pairingCode = code.ifEmpty { null }
+                                            )
+                                            val obj = runCatching { JSONObject(res) }.getOrNull()
+                                            if (obj != null && obj.has("error")) {
+                                                throw IllegalStateException(obj.getString("error"))
+                                            }
+                                            "Sent '$title' to $peerName"
+                                        }
+                                    }.getOrElse { it.message ?: "Send to TV failed" }
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
                 },
                 Triple("Export Backup (.ferritebackup.json)", "Export") {
                     exportBackupLauncher.launch("ferrite-backup.ferritebackup.json")

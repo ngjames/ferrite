@@ -312,6 +312,9 @@ object NativeBridge {
     @JvmStatic external fun nativeParentalVerifyPin(storeHandle: Long, pin: String): Boolean
     @JvmStatic external fun nativeSendToTvDiscoverPeersJson(timeoutMs: Int): String
     @JvmStatic external fun nativeSendToTvPushJson(storeHandle: Long, targetEndpoint: String, payloadJson: String): String
+    @JvmStatic external fun nativeSendToTvPushJsonWithCode(
+        storeHandle: Long, targetEndpoint: String, payloadJson: String, pairingCode: String
+    ): String
     @JvmStatic external fun nativePluginsListJson(storeHandle: Long): String
     @JvmStatic external fun nativePluginsInstallJson(storeHandle: Long, manifestJson: String): String
     @JvmStatic external fun nativePluginsSetEnabled(storeHandle: Long, identifier: String, enabled: Boolean): Int
