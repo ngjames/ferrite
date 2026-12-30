@@ -55,6 +55,14 @@ public struct MainWorkspaceView: View {
         #endif
     }
 
+    /// Real video aspect ratio on the phone stage, with a 16:9 fallback before the first frame.
+    private var compactPhoneAspectRatio: CGFloat {
+        if viewModel.isMultiViewEnabled {
+            return 16.0 / 9.0
+        }
+        return viewModel.player.videoAspectRatio ?? (16.0 / 9.0)
+    }
+
     @ViewBuilder
     private func tabDestinationView(for tab: WorkspaceTab) -> some View {
         switch tab {
@@ -602,7 +610,7 @@ public struct MainWorkspaceView: View {
                     .padding(8)
                 }
             }
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .aspectRatio(compactPhoneAspectRatio, contentMode: .fit)
             .contentShape(Rectangle())
             .onTapGesture(count: 2) {
                 viewModel.player.togglePlayPause()
@@ -1243,6 +1251,13 @@ public struct MainWorkspaceView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
+
+        let fittedStage = VideoAspectStage(
+            aspectRatio: viewModel.isMultiViewEnabled ? nil : viewModel.player.videoAspectRatio
+        ) {
+            baseStage
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .onAppear {
             revealLiveHud(scheduleHide: true)
         }
@@ -1257,7 +1272,7 @@ public struct MainWorkspaceView: View {
         }
 
         #if !os(tvOS)
-        return baseStage.onContinuousHover { phase in
+        return fittedStage.onContinuousHover { phase in
             switch phase {
             case .active:
                 revealLiveHud(scheduleHide: true)
@@ -1268,7 +1283,7 @@ public struct MainWorkspaceView: View {
             }
         }
         #else
-        return baseStage.onMoveCommand { _ in
+        return fittedStage.onMoveCommand { _ in
             revealLiveHud(scheduleHide: true)
         }
         #endif
@@ -1304,16 +1319,13 @@ public struct MainWorkspaceView: View {
                 if viewModel.primaryPlayer.diagnostics.usingMetalDeinterlacer {
                     MetalVideoLayerView(metalLayer: viewModel.primaryPlayer.rustEngine.metalDeinterlacer.metalLayer)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .ignoresSafeArea()
                 } else {
                     RustSampleBufferLayerView(displayLayer: viewModel.primaryPlayer.rustEngine.displayLayer)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .ignoresSafeArea()
                 }
             case .avPlayer:
                 AVPlayerContainerView(player: viewModel.primaryPlayer.avEngine.player)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
             case .idle:
                 VStack(spacing: 12) {
                     Image(systemName: "play.tv")

@@ -22,9 +22,11 @@ public struct VideoPlayerTabView: View {
     @State private var directURLInput: String = ""
     @State private var directTitleInput: String = ""
     @State private var isShowingQueueSidebar: Bool = true
+    @State private var isShowingCompactQueueSheet: Bool = false
     @State private var isPlayerHudVisible: Bool = true
     @State private var hudAutoHideTask: Task<Void, Never>?
     #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isShowingFileImporter: Bool = false
     #endif
 
@@ -34,6 +36,14 @@ public struct VideoPlayerTabView: View {
 
     private var player: HybridPlayerCoordinator {
         viewModel.primaryPlayer
+    }
+
+    private var isCompactPhoneLayout: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .compact
+        #else
+        return false
+        #endif
     }
 
     private func revealVideoHud(scheduleHide: Bool = true) {
@@ -60,8 +70,8 @@ public struct VideoPlayerTabView: View {
     public var body: some View {
         let hudVisible = isPlayerHudVisible || !player.isPlaying || isScrubbing || player.diagnostics.activeEngine == .idle
 
-        let baseVideoStage = ZStack {
-            Color.black.ignoresSafeArea()
+        let videoStageContent = ZStack {
+            Color.black
             videoSurface
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -119,8 +129,12 @@ public struct VideoPlayerTabView: View {
                             #if !os(tvOS)
                             if !viewModel.isVideoFullscreen {
                                 Button {
-                                    withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
-                                        isShowingQueueSidebar.toggle()
+                                    if isCompactPhoneLayout {
+                                        isShowingCompactQueueSheet = true
+                                    } else {
+                                        withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                                            isShowingQueueSidebar.toggle()
+                                        }
                                     }
                                     revealVideoHud(scheduleHide: true)
                                 } label: {
@@ -231,9 +245,13 @@ public struct VideoPlayerTabView: View {
                 if player.diagnostics.activeEngine != .idle || player.currentChannel != nil {
                     VStack {
                         Spacer()
-                        vodControlDeck
+                        if isCompactPhoneLayout {
+                            compactVodControlDeck
+                        } else {
+                            vodControlDeck
+                        }
                     }
-                    .padding(12)
+                    .padding(isCompactPhoneLayout ? 8 : 12)
                     .opacity(hudVisible ? 1 : 0)
                     .allowsHitTesting(hudVisible)
                 }
@@ -253,9 +271,14 @@ public struct VideoPlayerTabView: View {
             revealVideoHud(scheduleHide: !scrubbing)
         }
 
+        let baseVideoStage = VideoAspectStage(aspectRatio: player.videoAspectRatio) {
+            videoStageContent
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+
         return HStack(spacing: 0) {
             #if !os(tvOS)
-            if isShowingQueueSidebar && !viewModel.isVideoFullscreen {
+            if isShowingQueueSidebar && !viewModel.isVideoFullscreen && !isCompactPhoneLayout {
                 videoLibrarySidebar
                     .frame(width: viewModel.sidebarWidth)
                 LiquidGlassVerticalSplitter(
@@ -288,6 +311,12 @@ public struct VideoPlayerTabView: View {
         }
         .sheet(isPresented: $isShowingURLSheet) {
             openStreamURLSheet
+        }
+        .sheet(isPresented: $isShowingCompactQueueSheet) {
+            videoLibrarySidebar
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                #endif
         }
         #if os(iOS)
         .fileImporter(
@@ -434,16 +463,13 @@ public struct VideoPlayerTabView: View {
             if player.diagnostics.usingMetalDeinterlacer {
                 MetalVideoLayerView(metalLayer: player.rustEngine.metalDeinterlacer.metalLayer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
             } else {
                 RustSampleBufferLayerView(displayLayer: player.rustEngine.displayLayer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
             }
         case .avPlayer:
             AVPlayerContainerView(player: player.avEngine.player)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea()
         case .idle:
             VStack(spacing: 16) {
                 Image(systemName: "play.rectangle.fill")
@@ -494,6 +520,270 @@ public struct VideoPlayerTabView: View {
                 }
             }
             .padding(28)
+        }
+    }
+
+    // MARK: - Compact Phone Control Deck
+
+    /// Phone layout with a timeline, transport buttons, a "More" menu, and a pinned Full Screen button.
+    private var compactVodControlDeck: some View {
+        let duration = max(0, player.playbackDurationSec)
+        let currentPos = isScrubbing ? scrubSeconds : player.playbackPositionSec
+        let hasSeekableDuration = duration > 0.5
+
+        return VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text(Self.formatTime(currentPos))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(minWidth: 38, alignment: .leading)
+
+                if hasSeekableDuration {
+                    Slider(
+                        value: Binding(
+                            get: { min(duration, max(0, isScrubbing ? scrubSeconds : player.playbackPositionSec)) },
+                            set: { newVal in
+                                scrubSeconds = newVal
+                                if !isScrubbing {
+                                    isScrubbing = true
+                                }
+                            }
+                        ),
+                        in: 0...max(1.0, duration),
+                        onEditingChanged: { editing in
+                            isScrubbing = editing
+                            if !editing {
+                                player.seek(toSeconds: scrubSeconds)
+                                viewModel.persistActiveVodProgress()
+                            }
+                        }
+                    )
+                    .tint(viewModel.universal.accentPalette.color)
+                } else {
+                    ProgressView(value: player.isPlaying ? 1.0 : 0.0)
+                        .tint(viewModel.universal.accentPalette.color)
+                }
+
+                Text(hasSeekableDuration ? Self.formatTime(duration) : "STREAM")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(minWidth: 42, alignment: .trailing)
+            }
+
+            HStack(spacing: 18) {
+                Button {
+                    player.skip(bySeconds: -10)
+                    revealVideoHud(scheduleHide: true)
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.title3.weight(.semibold))
+                }
+                .help("Rewind 10 Seconds")
+
+                Button {
+                    player.togglePlayPause()
+                    revealVideoHud(scheduleHide: true)
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title2.weight(.bold))
+                        .frame(width: 40, height: 34)
+                }
+                .help(player.isPlaying ? "Pause" : "Play")
+
+                Button {
+                    player.skip(bySeconds: 10)
+                    revealVideoHud(scheduleHide: true)
+                } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.title3.weight(.semibold))
+                }
+                .help("Forward 10 Seconds")
+
+                Spacer(minLength: 4)
+
+                Menu {
+                    compactMoreMenuContent
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                }
+                .help("More Playback Controls")
+
+                Button {
+                    if viewModel.isVideoFullscreen {
+                        viewModel.exitVideoFullscreen()
+                    } else {
+                        viewModel.enterVideoFullscreen()
+                    }
+                } label: {
+                    Image(systemName: viewModel.isVideoFullscreen
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                }
+                .help(viewModel.isVideoFullscreen ? "Exit Full Screen" : "Enter Full Screen")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .liquidGlassCard(cornerRadius: 18, variant: .clear)
+    }
+
+    @ViewBuilder
+    private var compactMoreMenuContent: some View {
+        Menu {
+            ForEach([Float(0.5), 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                Button {
+                    player.setPlaybackSpeed(rate)
+                } label: {
+                    HStack {
+                        Text(String(format: "%.2g×", rate))
+                        if abs(player.playbackSpeed - rate) < 0.02 {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label("Speed (\(String(format: "%.2g×", player.playbackSpeed)))", systemImage: "speedometer")
+        }
+
+        Menu {
+            hlsResolutionButtons
+        } label: {
+            Label("Resolution (\(player.hlsMaxHeight <= 0 ? "Auto" : "\(player.hlsMaxHeight)p"))", systemImage: "sparkles.tv")
+        }
+
+        if player.availableAudioTracks.count > 1 {
+            Menu {
+                ForEach(player.availableAudioTracks) { track in
+                    Button {
+                        player.selectAudioTrack(track.index)
+                    } label: {
+                        HStack {
+                            Text(track.displayTitle)
+                            if track.index == player.selectedAudioTrackIndex {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label("Audio Track", systemImage: "waveform")
+            }
+        }
+
+        Menu {
+            subtitleMenuButtons
+        } label: {
+            Label("Subtitles", systemImage: player.subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble")
+        }
+
+        Divider()
+
+        Button {
+            player.isMuted.toggle()
+        } label: {
+            Label(
+                player.isMuted || player.volume <= 0.001 ? "Unmute" : "Mute",
+                systemImage: player.isMuted || player.volume <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill"
+            )
+        }
+
+        Button {
+            player.showDiagnosticsHUD.toggle()
+        } label: {
+            Label(player.showDiagnosticsHUD ? "Hide Statistics HUD" : "Show Statistics HUD", systemImage: "waveform.path.ecg.rectangle")
+        }
+
+        Button {
+            viewModel.persistActiveVodProgress()
+            player.stop()
+        } label: {
+            Label("Stop Playback", systemImage: "stop.fill")
+        }
+    }
+
+    @ViewBuilder
+    private var hlsResolutionButtons: some View {
+        Button {
+            player.setHlsMaxHeight(0, persistIn: viewModel.catalog)
+        } label: {
+            HStack {
+                Text("Auto (Default)")
+                if player.hlsMaxHeight <= 0 {
+                    Image(systemName: "checkmark")
+                }
+            }
+        }
+        Divider()
+        if !player.availableHlsVariants.isEmpty {
+            ForEach(player.availableHlsVariants) { opt in
+                Button {
+                    player.setHlsMaxHeight(opt.height, persistIn: viewModel.catalog)
+                } label: {
+                    HStack {
+                        Text(opt.displayTitle)
+                        if player.hlsMaxHeight == opt.height {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } else {
+            ForEach([2160, 1440, 1080, 720, 480, 360], id: \.self) { h in
+                Button {
+                    player.setHlsMaxHeight(h, persistIn: viewModel.catalog)
+                } label: {
+                    HStack {
+                        Text(h == 2160 ? "2160p (4K)" : (h == 1440 ? "1440p (QHD)" : (h == 1080 ? "1080p (FHD)" : (h == 720 ? "720p (HD)" : "\(h)p"))))
+                        if player.hlsMaxHeight == h {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var subtitleMenuButtons: some View {
+        Button {
+            player.selectSubtitleTrack(-1, persistIn: viewModel.catalog)
+        } label: {
+            HStack {
+                Text("Off")
+                if !player.subtitlesEnabled || player.selectedSubtitleTrackIndex < 0 {
+                    Image(systemName: "checkmark")
+                }
+            }
+        }
+        ForEach(player.availableSubtitleTracks) { sub in
+            Button {
+                player.selectSubtitleTrack(sub.index, persistIn: viewModel.catalog)
+            } label: {
+                HStack {
+                    Text(sub.displayTitle)
+                    if player.subtitlesEnabled && sub.index == player.selectedSubtitleTrackIndex {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+        }
+        Divider()
+        Button("Delay −250 ms (\(player.subtitleDelayMs) ms)") {
+            player.adjustSubtitleDelay(deltaMs: -250, persistIn: viewModel.catalog)
+        }
+        Button("Delay +250 ms") {
+            player.adjustSubtitleDelay(deltaMs: 250, persistIn: viewModel.catalog)
+        }
+        Button("Reset Delay") {
+            player.adjustSubtitleDelay(deltaMs: 0, reset: true, persistIn: viewModel.catalog)
         }
     }
 
@@ -750,52 +1040,8 @@ public struct VideoPlayerTabView: View {
 
     private var hlsResolutionMenu: some View {
         let currentLabel = player.hlsMaxHeight <= 0 ? "Auto" : "\(player.hlsMaxHeight)p"
-        let tiers: [Int] = {
-            if !player.availableHlsVariants.isEmpty {
-                return player.availableHlsVariants.map(\.height)
-            }
-            return [2160, 1440, 1080, 720, 480, 360]
-        }()
-
         return Menu {
-            Button {
-                player.setHlsMaxHeight(0, persistIn: viewModel.catalog)
-            } label: {
-                HStack {
-                    Text("Auto (Default)")
-                    if player.hlsMaxHeight <= 0 {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-            Divider()
-            if !player.availableHlsVariants.isEmpty {
-                ForEach(player.availableHlsVariants) { opt in
-                    Button {
-                        player.setHlsMaxHeight(opt.height, persistIn: viewModel.catalog)
-                    } label: {
-                        HStack {
-                            Text(opt.displayTitle)
-                            if player.hlsMaxHeight == opt.height {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } else {
-                ForEach(tiers, id: \.self) { h in
-                    Button {
-                        player.setHlsMaxHeight(h, persistIn: viewModel.catalog)
-                    } label: {
-                        HStack {
-                            Text(h == 2160 ? "2160p (4K)" : (h == 1440 ? "1440p (QHD)" : (h == 1080 ? "1080p (FHD)" : (h == 720 ? "720p (HD)" : "\(h)p"))))
-                            if player.hlsMaxHeight == h {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
+            hlsResolutionButtons
         } label: {
             Label(currentLabel, systemImage: "sparkles.tv")
                 .font(.caption.weight(.semibold))
