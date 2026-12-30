@@ -538,6 +538,10 @@ public struct VideoPlayerTabView: View {
                     .foregroundStyle(.white.opacity(0.9))
                     .frame(minWidth: 38, alignment: .leading)
 
+                #if os(tvOS)
+                ProgressView(value: hasSeekableDuration ? min(1.0, max(0, currentPos / duration)) : (player.isPlaying ? 1.0 : 0.0))
+                    .tint(viewModel.universal.accentPalette.color)
+                #else
                 if hasSeekableDuration {
                     Slider(
                         value: Binding(
@@ -563,9 +567,10 @@ public struct VideoPlayerTabView: View {
                     ProgressView(value: player.isPlaying ? 1.0 : 0.0)
                         .tint(viewModel.universal.accentPalette.color)
                 }
+                #endif
 
                 Text(hasSeekableDuration ? Self.formatTime(duration) : "STREAM")
-                    .font(.caption2.monospacedDigit())
+                    .font(.caption2.monospacedDigit()
                     .foregroundStyle(.white.opacity(0.75))
                     .frame(minWidth: 42, alignment: .trailing)
             }
