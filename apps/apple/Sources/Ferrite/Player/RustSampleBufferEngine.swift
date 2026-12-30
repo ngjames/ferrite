@@ -155,6 +155,15 @@ private final class ChunkedHLSClient: NSObject, URLSessionDataDelegate, @uncheck
         cont?.yield(data)
     }
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        FerriteHTTPAuth.handleChallenge(for: task, challenge: challenge, completionHandler: completionHandler)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let id = task.taskIdentifier
         lock.lock()
@@ -301,6 +310,14 @@ public final class RustSampleBufferEngine: NSObject, @unchecked Sendable {
         }
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             target?.handleURLSessionDataLocked(session, dataTask: dataTask, didReceive: data)
+        }
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            FerriteHTTPAuth.handleChallenge(for: task, challenge: challenge, completionHandler: completionHandler)
         }
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             target?.handleURLSessionCompleteLocked(session, task: task, didCompleteWithError: error)
@@ -719,6 +736,11 @@ public final class RustSampleBufferEngine: NSObject, @unchecked Sendable {
         if let referer, !referer.isEmpty {
             req.setValue(referer, forHTTPHeaderField: "Referer")
         }
+        if req.value(forHTTPHeaderField: "Authorization") == nil,
+           let url = req.url,
+           let auth = FerriteHTTPAuth.authorizationHeader(for: url) {
+            req.setValue(auth, forHTTPHeaderField: "Authorization")
+        }
     }
 
     private static func makeAsyncSession(proxyMode: ProxyModePreference, proxyURL: String) -> URLSession {
@@ -822,7 +844,7 @@ public final class RustSampleBufferEngine: NSObject, @unchecked Sendable {
                         if consecutiveManifestErrors >= 3 {
                             let stillCurrent = self.mediaQueue.sync { self.sessionGeneration == gen }
                             if stillCurrent && !Task.isCancelled {
-                                self.notifyFailure("HLS HTTP \(http.statusCode)")
+                                self.notifyFailure(FerriteHTTPAuth.httpStatusMessage(http.statusCode))
                             }
                             return
                         }
@@ -1066,7 +1088,7 @@ public final class RustSampleBufferEngine: NSObject, @unchecked Sendable {
                     if consecutiveManifestErrors >= 3 {
                         let stillCurrent = self.mediaQueue.sync { self.sessionGeneration == gen }
                         if stillCurrent && !Task.isCancelled {
-                            self.notifyFailure(error.localizedDescription)
+                            self.notifyFailure(FerriteHTTPAuth.userFacingMessage(for: error))
                         }
                         return
                     }
@@ -2152,7 +2174,7 @@ extension RustSampleBufferEngine {
         }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             completionHandler(.cancel)
-            notifyFailure("Stream HTTP \(http.statusCode)")
+            notifyFailure(FerriteHTTPAuth.httpStatusMessage(http.statusCode))
             return
         }
         if let mime = response.mimeType?.lowercased(), mime.contains("mpegurl") {
@@ -2214,7 +2236,7 @@ extension RustSampleBufferEngine {
             return
         }
         if let error {
-            notifyFailure(error.localizedDescription)
+            notifyFailure(FerriteHTTPAuth.userFacingMessage(for: error))
         } else if let h = sessionHandle {
             _ = ferrite_media_session_flush(h)
             isEndOfStream = true

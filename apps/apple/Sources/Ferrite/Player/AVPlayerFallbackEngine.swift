@@ -253,16 +253,20 @@ public final class AVPlayerFallbackEngine {
         if let referer, !referer.isEmpty {
             headers["Referer"] = referer
         }
+        if let auth = FerriteHTTPAuth.authorizationHeader(for: url) {
+            headers["Authorization"] = auth
+        }
+        let playbackURL = FerriteHTTPAuth.urlWithoutUserInfo(url)
 
         let options: [String: Any] = [
             "AVURLAssetHTTPHeaderFieldsKey": headers
         ]
-        let asset = AVURLAsset(url: url, options: options)
+        let asset = AVURLAsset(url: playbackURL, options: options)
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 2.0
         item.appliesPerFrameHDRDisplayMetadata = true
         applyPreferredMaxResolution(to: item, maxHeight: desiredMaxHeight)
-        discoverM3u8VariantsIfApplicable(url: url, headers: headers)
+        discoverM3u8VariantsIfApplicable(url: playbackURL, headers: headers)
 
         item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
@@ -299,7 +303,8 @@ public final class AVPlayerFallbackEngine {
                     self.delegate?.avPlayerDidBecomeReady(startupMs: elapsedMs, width: w, height: h)
                     self.emitLiveTelemetry(for: item)
                 case .failed:
-                    let msg = item.error?.localizedDescription ?? "AVPlayer failed to open stream"
+                    let msg = item.error.map { FerriteHTTPAuth.userFacingMessage(for: $0) }
+                        ?? "AVPlayer failed to open stream"
                     self.delegate?.avPlayerDidFail(message: msg)
                 case .unknown:
                     break

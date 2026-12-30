@@ -6,6 +6,41 @@ import AVKit
 import QuartzCore
 import SwiftUI
 
+/// Fits a video stage to the real video aspect ratio inside the available space.
+public enum VideoAspectFit {
+    public static func fittedSize(in container: CGSize, aspectRatio: CGFloat?) -> CGSize {
+        guard container.width > 0, container.height > 0 else { return container }
+        guard let aspectRatio, aspectRatio.isFinite, aspectRatio > 0.01 else { return container }
+        let containerAspect = container.width / container.height
+        if containerAspect > aspectRatio {
+            return CGSize(width: container.height * aspectRatio, height: container.height)
+        }
+        return CGSize(width: container.width, height: container.width / aspectRatio)
+    }
+}
+
+/// Centers its content in a fitted video rectangle with black bars around it.
+public struct VideoAspectStage<Content: View>: View {
+    public let aspectRatio: CGFloat?
+    private let content: Content
+
+    public init(aspectRatio: CGFloat?, @ViewBuilder content: () -> Content) {
+        self.aspectRatio = aspectRatio
+        self.content = content()
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            let fitted = VideoAspectFit.fittedSize(in: geo.size, aspectRatio: aspectRatio)
+            content
+                .frame(width: max(0, fitted.width), height: max(0, fitted.height))
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+        }
+        .background(Color.black)
+    }
+}
+
 #if os(macOS)
 import AppKit
 
@@ -90,7 +125,36 @@ public final class SampleBufferHostNSView: NSView {
     }
 }
 
-/// Hosts native `AVPlayerView` with custom chrome disabled for unified SwiftUI OSD.
+/// Layer-backed `AVPlayerLayer` host for macOS. It never takes focus or mouse events,
+/// and it always letterboxes the real video aspect ratio inside its bounds.
+public final class AVPlayerLayerHostNSView: NSView {
+    public override func makeBackingLayer() -> CALayer {
+        AVPlayerLayer()
+    }
+
+    public init(player: AVPlayer) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+        if let playerLayer = layer as? AVPlayerLayer {
+            playerLayer.videoGravity = .resizeAspect
+            playerLayer.backgroundColor = NSColor.black.cgColor
+            playerLayer.player = player
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public var player: AVPlayer? {
+        get { (layer as? AVPlayerLayer)?.player }
+        set { (layer as? AVPlayerLayer)?.player = newValue }
+    }
+}
+
+/// Hosts `AVPlayerLayer` directly so Ferrite's SwiftUI OSD owns all controls.
 public struct AVPlayerContainerView: NSViewRepresentable {
     public let player: AVPlayer
 
@@ -98,21 +162,15 @@ public struct AVPlayerContainerView: NSViewRepresentable {
         self.player = player
     }
 
-    public func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .none
-        view.allowsPictureInPicturePlayback = true
-        view.videoGravity = .resizeAspect
-        view.autoresizingMask = [.width, .height]
-        view.player = player
-        return view
+    public func makeNSView(context: Context) -> AVPlayerLayerHostNSView {
+        AVPlayerLayerHostNSView(player: player)
     }
 
-    public func updateNSView(_ nsView: AVPlayerView, context: Context) {
+    public func updateNSView(_ nsView: AVPlayerLayerHostNSView, context: Context) {
         if nsView.player !== player {
             nsView.player = player
         }
-        nsView.videoGravity = .resizeAspect
+        (nsView.layer as? AVPlayerLayer)?.videoGravity = .resizeAspect
     }
 }
 
@@ -193,30 +251,47 @@ public final class SampleBufferHostUIView: UIView {
     }
 }
 
-/// Hosts native `AVPlayerViewController` with built-in controls hidden for Ferrite's unified OSD.
-public struct AVPlayerContainerView: UIViewControllerRepresentable {
+/// Layer-backed `AVPlayerLayer` host for iOS, iPadOS, and tvOS. It never takes touches
+/// or focus, and it always letterboxes the real video aspect ratio inside its bounds.
+public final class AVPlayerLayerHostUIView: UIView {
+    public override class var layerClass: AnyClass { AVPlayerLayer.self }
+
+    public var playerLayer: AVPlayerLayer {
+        layer as! AVPlayerLayer
+    }
+
+    public init(player: AVPlayer) {
+        super.init(frame: .zero)
+        backgroundColor = .black
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        isUserInteractionEnabled = false
+        playerLayer.videoGravity = .resizeAspect
+        playerLayer.player = player
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+/// Hosts `AVPlayerLayer` directly so Ferrite's SwiftUI OSD owns all controls.
+public struct AVPlayerContainerView: UIViewRepresentable {
     public let player: AVPlayer
 
     public init(player: AVPlayer) {
         self.player = player
     }
 
-    public func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.showsPlaybackControls = false
-        controller.videoGravity = .resizeAspect
-        #if os(iOS)
-        controller.allowsPictureInPicturePlayback = true
-        #endif
-        controller.player = player
-        return controller
+    public func makeUIView(context: Context) -> AVPlayerLayerHostUIView {
+        AVPlayerLayerHostUIView(player: player)
     }
 
-    public func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
-        if uiViewController.player !== player {
-            uiViewController.player = player
+    public func updateUIView(_ uiView: AVPlayerLayerHostUIView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
         }
-        uiViewController.videoGravity = .resizeAspect
+        uiView.playerLayer.videoGravity = .resizeAspect
     }
 }
 #endif

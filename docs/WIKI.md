@@ -64,6 +64,8 @@ The C-ABI exposes `ferrite_send_to_tv_pairing_code`, `ferrite_send_to_tv_push_js
 Current design note:
 
 - The Android and Apple TV LAN import portals use their own session/CSRF checks. They are not the core pairing-code portal.
+- Apple stream auth and errors (`Models/FerritePlatform.swift`, `Player/RustSampleBufferEngine.swift`, `Player/AVPlayerFallbackEngine.swift`): when a stream URL has `user:pass@`, Apple targets send a Basic `Authorization` header and answer HTTP Basic/Digest challenges with those credentials. AVPlayer gets the URL without user info. A `401` push or a `-1013` URL error now shows a clear login message instead of `NSURLErrorDomain error -1013`. Common network errors (no internet, host not found, timeout, certificate) also show short messages.
+- Apple player layout and controls (`UI/VideoSurfaceViews.swift`, `UI/VideoPlayerTabView.swift`, `UI/MainWorkspaceView.swift`, `Player/HybridPlayerCoordinator.swift`): the stage fits the real video aspect ratio from the player, with black bars around the video, on macOS, iOS, iPadOS and tvOS. AVPlayer plays through a layer-backed `AVPlayerLayer` view, so it cannot take touches or focus from the controls. The Video tab has a compact phone control deck: timeline, −10/+10, play/pause, a More menu for speed, resolution, audio, subtitles, mute, HUD and stop, plus a pinned Full Screen button. On a phone, the queue opens in a sheet instead of taking side space.
 
 ---
 

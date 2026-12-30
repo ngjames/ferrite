@@ -2,6 +2,7 @@
 // Copyright (c) 2026 James Ng
 
 import CFerrite
+import CoreGraphics
 import Darwin
 import Foundation
 #if canImport(Metal)
@@ -129,6 +130,14 @@ public final class HybridPlayerCoordinator: Identifiable {
     public var errorMessage: String?
     public var showDiagnosticsHUD: Bool = true
     public var diagnostics = PlaybackDiagnostics()
+
+    /// Real display aspect ratio of the current video (width / height). `nil` while idle.
+    public var videoAspectRatio: CGFloat? {
+        let w = Double(diagnostics.width)
+        let h = Double(diagnostics.height)
+        guard w > 0, h > 0, w.isFinite, h.isFinite else { return nil }
+        return CGFloat(w / h)
+    }
 
     public var onCatchupFinished: ((ChannelRecord, CatchupPlaybackContext) -> Void)?
     public var onUnencryptedHTTPNotice: ((URL) -> Void)?
