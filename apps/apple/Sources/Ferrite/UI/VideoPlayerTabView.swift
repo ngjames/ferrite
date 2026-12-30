@@ -570,7 +570,7 @@ public struct VideoPlayerTabView: View {
                 #endif
 
                 Text(hasSeekableDuration ? Self.formatTime(duration) : "STREAM")
-                    .font(.caption2.monospacedDigit()
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.75))
                     .frame(minWidth: 42, alignment: .trailing)
             }
