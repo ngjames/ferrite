@@ -625,6 +625,14 @@ public final class RustSampleBufferEngine: NSObject, @unchecked Sendable {
         audioRenderer.volume = max(0.0, min(1.0, volume))
     }
 
+    public var isPictureInPictureSupported: Bool {
+        !useMetalPath && pipController != nil
+    }
+
+    public var isPictureInPictureActive: Bool {
+        pipController?.isPictureInPictureActive ?? false
+    }
+
     public func togglePictureInPicture() {
         guard !useMetalPath, let pip = pipController else { return }
         if pip.isPictureInPictureActive {

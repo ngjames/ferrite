@@ -665,6 +665,14 @@ public final class HybridPlayerCoordinator: Identifiable {
         }
     }
 
+    public var isPictureInPictureSupported: Bool {
+        diagnostics.activeEngine == .rustSampleBuffer && rustEngine.isPictureInPictureSupported
+    }
+
+    public var isPictureInPictureActive: Bool {
+        diagnostics.activeEngine == .rustSampleBuffer && rustEngine.isPictureInPictureActive
+    }
+
     public func togglePiP() {
         if diagnostics.activeEngine == .rustSampleBuffer {
             rustEngine.togglePictureInPicture()

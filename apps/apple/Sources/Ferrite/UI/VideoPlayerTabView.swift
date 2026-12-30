@@ -25,6 +25,8 @@ public struct VideoPlayerTabView: View {
     @State private var isShowingCompactQueueSheet: Bool = false
     @State private var isPlayerHudVisible: Bool = true
     @State private var hudAutoHideTask: Task<Void, Never>?
+    @State private var isHoveringTopControls: Bool = false
+    @State private var isHoveringBottomControls: Bool = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isShowingFileImporter: Bool = false
@@ -46,6 +48,10 @@ public struct VideoPlayerTabView: View {
         #endif
     }
 
+    private var isHoveringHudControls: Bool {
+        isHoveringTopControls || isHoveringBottomControls
+    }
+
     private func revealVideoHud(scheduleHide: Bool = true) {
         hudAutoHideTask?.cancel()
         if !isPlayerHudVisible {
@@ -53,18 +59,48 @@ public struct VideoPlayerTabView: View {
                 isPlayerHudVisible = true
             }
         }
-        guard scheduleHide, player.isPlaying, !isScrubbing, player.diagnostics.activeEngine != .idle else {
+        guard scheduleHide, !isHoveringHudControls, player.isPlaying, !isScrubbing, player.diagnostics.activeEngine != .idle else {
             return
         }
         hudAutoHideTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled else { return }
-            if player.isPlaying && !isScrubbing && player.diagnostics.activeEngine != .idle {
+            if !isHoveringHudControls && player.isPlaying && !isScrubbing && player.diagnostics.activeEngine != .idle {
                 withAnimation(.easeInOut(duration: 0.35)) {
                     isPlayerHudVisible = false
                 }
             }
         }
+    }
+
+    private func updateHudHover(_ hovering: Bool, top: Bool) {
+        if top {
+            isHoveringTopControls = hovering
+        } else {
+            isHoveringBottomControls = hovering
+        }
+        if hovering {
+            hudAutoHideTask?.cancel()
+            if !isPlayerHudVisible {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    isPlayerHudVisible = true
+                }
+            }
+        } else if !isHoveringHudControls {
+            revealVideoHud(scheduleHide: true)
+        }
+    }
+
+    private func adjustPlayerVolume(by delta: Float) {
+        let base = player.isMuted ? 0 : player.volume
+        player.isMuted = false
+        player.volume = min(1.0, max(0.0, base + delta))
+        revealVideoHud(scheduleHide: true)
+    }
+
+    private func togglePictureInPicture() {
+        player.togglePiP()
+        revealVideoHud(scheduleHide: true)
     }
 
     public var body: some View {
@@ -183,6 +219,8 @@ public struct VideoPlayerTabView: View {
                         }
                         .opacity(hudVisible ? 1 : 0)
                         .allowsHitTesting(hudVisible)
+                        .ferriteOnHover { updateHudHover($0, top: true) }
+                        .simultaneousGesture(TapGesture().onEnded { revealVideoHud(scheduleHide: true) })
 
                         Spacer(minLength: 8)
 
@@ -245,11 +283,15 @@ public struct VideoPlayerTabView: View {
                 if player.diagnostics.activeEngine != .idle || player.currentChannel != nil {
                     VStack {
                         Spacer()
-                        if isCompactPhoneLayout {
-                            compactVodControlDeck
-                        } else {
-                            vodControlDeck
+                        Group {
+                            if isCompactPhoneLayout {
+                                compactVodControlDeck
+                            } else {
+                                vodControlDeck
+                            }
                         }
+                        .ferriteOnHover { updateHudHover($0, top: false) }
+                        .simultaneousGesture(TapGesture().onEnded { revealVideoHud(scheduleHide: true) })
                     }
                     .padding(isCompactPhoneLayout ? 8 : 12)
                     .opacity(hudVisible ? 1 : 0)
@@ -293,7 +335,34 @@ public struct VideoPlayerTabView: View {
             #endif
 
             #if !os(tvOS)
-            baseVideoStage.onContinuousHover { phase in
+            baseVideoStage
+                .ferritePlayerKeyboardShortcuts(
+                    isActive: !isShowingURLSheet && !isShowingCompactQueueSheet,
+                    onPlayPause: {
+                        player.togglePlayPause()
+                        revealVideoHud(scheduleHide: true)
+                    },
+                    onSkipBackward: {
+                        player.skip(bySeconds: -10)
+                        revealVideoHud(scheduleHide: true)
+                    },
+                    onSkipForward: {
+                        player.skip(bySeconds: 10)
+                        revealVideoHud(scheduleHide: true)
+                    },
+                    onVolumeUp: { adjustPlayerVolume(by: 0.05) },
+                    onVolumeDown: { adjustPlayerVolume(by: -0.05) },
+                    onToggleFullscreen: {
+                        viewModel.toggleVideoFullscreen()
+                        revealVideoHud(scheduleHide: true)
+                    },
+                    onExitFullscreen: {
+                        if viewModel.isVideoFullscreen {
+                            viewModel.exitVideoFullscreen()
+                        }
+                    }
+                )
+                .onContinuousHover { phase in
                 switch phase {
                 case .active:
                     revealVideoHud(scheduleHide: true)
@@ -614,6 +683,17 @@ public struct VideoPlayerTabView: View {
                         .frame(width: 32, height: 32)
                 }
                 .help("More Playback Controls")
+
+                Button {
+                    togglePictureInPicture()
+                } label: {
+                    Image(systemName: player.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                }
+                .disabled(!player.isPictureInPictureSupported)
+                .help(player.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture")
+                .accessibilityLabel(player.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture")
 
                 Button {
                     if viewModel.isVideoFullscreen {
@@ -1002,6 +1082,22 @@ public struct VideoPlayerTabView: View {
 
                     AirPlayRoutePickerButton()
                         .frame(width: 22, height: 22)
+
+                    Button {
+                        togglePictureInPicture()
+                    } label: {
+                        Label(
+                            player.isPictureInPictureActive ? "Exit PiP" : "PiP",
+                            systemImage: player.isPictureInPictureActive ? "pip.exit" : "pip.enter"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!player.isPictureInPictureSupported)
+                    .help(player.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture")
 
                     Button {
                         player.showDiagnosticsHUD.toggle()

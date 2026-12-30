@@ -21,6 +21,8 @@ public struct MainWorkspaceView: View {
     @State private var isSidebarCollapsed: Bool = false
     @State private var isPlayerHudVisible: Bool = true
     @State private var hudAutoHideTask: Task<Void, Never>?
+    @State private var isHoveringTopControls: Bool = false
+    @State private var isHoveringBottomControls: Bool = false
     @State private var editingPlaylist: PlaylistSummary? = nil
     @State private var editFeedName: String = ""
     @State private var editFeedUrl: String = ""
@@ -227,6 +229,7 @@ public struct MainWorkspaceView: View {
             .preferredColorScheme(viewModel.universal.themeMode.colorScheme)
             .tint(viewModel.universal.accentPalette.color)
             .background(viewModel.universal.themeMode == .amoledBlack ? Color.black : Color.clear)
+            .ferriteHidesSystemBars(viewModel.isVideoFullscreen)
             .onChange(of: scenePhase) { _, newPhase in
                 viewModel.handleSceneActivityChange(isActive: newPhase == .active)
             }
@@ -695,6 +698,13 @@ public struct MainWorkspaceView: View {
             }
 
             Button {
+                toggleLivePictureInPicture()
+            } label: {
+                Image(systemName: viewModel.player.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+            }
+            .disabled(!viewModel.player.isPictureInPictureSupported)
+
+            Button {
                 viewModel.player.showDiagnosticsHUD.toggle()
             } label: {
                 Image(systemName: "waveform.path.ecg.rectangle")
@@ -1114,6 +1124,10 @@ public struct MainWorkspaceView: View {
 
     // MARK: - Column 3: Live TV Hybrid Video Stage & Liquid Glass OSD
 
+    private var isHoveringLiveHudControls: Bool {
+        isHoveringTopControls || isHoveringBottomControls
+    }
+
     private func revealLiveHud(scheduleHide: Bool = true) {
         hudAutoHideTask?.cancel()
         if !isPlayerHudVisible {
@@ -1121,18 +1135,48 @@ public struct MainWorkspaceView: View {
                 isPlayerHudVisible = true
             }
         }
-        guard scheduleHide, viewModel.player.isPlaying, viewModel.player.diagnostics.activeEngine != .idle else {
+        guard scheduleHide, !isHoveringLiveHudControls, viewModel.player.isPlaying, viewModel.player.diagnostics.activeEngine != .idle else {
             return
         }
         hudAutoHideTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled else { return }
-            if viewModel.player.isPlaying && viewModel.player.diagnostics.activeEngine != .idle {
+            if !isHoveringLiveHudControls && viewModel.player.isPlaying && viewModel.player.diagnostics.activeEngine != .idle {
                 withAnimation(.easeInOut(duration: 0.35)) {
                     isPlayerHudVisible = false
                 }
             }
         }
+    }
+
+    private func updateLiveHudHover(_ hovering: Bool, top: Bool) {
+        if top {
+            isHoveringTopControls = hovering
+        } else {
+            isHoveringBottomControls = hovering
+        }
+        if hovering {
+            hudAutoHideTask?.cancel()
+            if !isPlayerHudVisible {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    isPlayerHudVisible = true
+                }
+            }
+        } else if !isHoveringLiveHudControls {
+            revealLiveHud(scheduleHide: true)
+        }
+    }
+
+    private func adjustLivePlayerVolume(by delta: Float) {
+        let base = viewModel.player.isMuted ? 0 : viewModel.player.volume
+        viewModel.player.isMuted = false
+        viewModel.player.volume = min(1.0, max(0.0, base + delta))
+        revealLiveHud(scheduleHide: true)
+    }
+
+    private func toggleLivePictureInPicture() {
+        viewModel.player.togglePiP()
+        revealLiveHud(scheduleHide: true)
     }
 
     private var playerStageColumn: some View {
@@ -1204,6 +1248,8 @@ public struct MainWorkspaceView: View {
                             .buttonStyle(.plain)
                             .foregroundStyle(.white)
                             .liquidGlassCapsule(tint: viewModel.universal.accentPalette.color)
+                            .ferriteOnHover { updateLiveHudHover($0, top: true) }
+                            .simultaneousGesture(TapGesture().onEnded { revealLiveHud(scheduleHide: true) })
                             .opacity(hudVisible ? 1 : 0)
                             .allowsHitTesting(hudVisible)
                         }
@@ -1243,6 +1289,8 @@ public struct MainWorkspaceView: View {
                     VStack {
                         Spacer()
                         controlBar(for: current)
+                            .ferriteOnHover { updateLiveHudHover($0, top: false) }
+                            .simultaneousGesture(TapGesture().onEnded { revealLiveHud(scheduleHide: true) })
                     }
                     .padding(12)
                     .opacity(hudVisible ? 1 : 0)
@@ -1258,6 +1306,35 @@ public struct MainWorkspaceView: View {
             baseStage
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .ferritePlayerKeyboardShortcuts(
+            isActive: !viewModel.isShowingImportSheet
+                && !viewModel.isShowingCastSheet
+                && !viewModel.isShowingNetworkSheet
+                && !viewModel.isShowingEPGInspector,
+            onPlayPause: {
+                viewModel.player.togglePlayPause()
+                revealLiveHud(scheduleHide: true)
+            },
+            onSkipBackward: {
+                viewModel.player.skip(bySeconds: -10)
+                revealLiveHud(scheduleHide: true)
+            },
+            onSkipForward: {
+                viewModel.player.skip(bySeconds: 10)
+                revealLiveHud(scheduleHide: true)
+            },
+            onVolumeUp: { adjustLivePlayerVolume(by: 0.05) },
+            onVolumeDown: { adjustLivePlayerVolume(by: -0.05) },
+            onToggleFullscreen: {
+                viewModel.toggleVideoFullscreen()
+                revealLiveHud(scheduleHide: true)
+            },
+            onExitFullscreen: {
+                if viewModel.isVideoFullscreen {
+                    viewModel.exitVideoFullscreen()
+                }
+            }
+        )
         .onAppear {
             revealLiveHud(scheduleHide: true)
         }
@@ -1611,6 +1688,16 @@ public struct MainWorkspaceView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Cast via DLNA / AirPlay / Google Cast")
+
+                Button {
+                    toggleLivePictureInPicture()
+                } label: {
+                    Image(systemName: viewModel.player.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                        .foregroundStyle(viewModel.player.isPictureInPictureActive ? Color.accentColor : .primary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.player.isPictureInPictureSupported)
+                .help(viewModel.player.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture")
 
                 Button {
                     viewModel.player.showDiagnosticsHUD.toggle()
