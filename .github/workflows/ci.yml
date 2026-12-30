@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -23,6 +27,7 @@ jobs:
   core-tests:
     name: Core Tests (Unit, Integration, Opt-in Codecs & C-ABI)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
       CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
@@ -81,6 +86,7 @@ jobs:
   fuzz-smoke:
     name: Fuzz Smoke (parsers, demuxers & rate-controller invariants)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: nightly
     steps:
@@ -98,7 +104,7 @@ jobs:
             ~/.cargo/bin
             ~/.cargo/registry
             fuzz/target
-          key: fuzz-linux-x86_64-${{ hashFiles('fuzz/Cargo.toml') }}
+          key: fuzz-linux-x86_64-${{ hashFiles('fuzz/Cargo.toml', 'Cargo.lock') }}
           restore-keys: |
             fuzz-linux-x86_64-
       - name: Install cargo-fuzz
@@ -108,7 +114,13 @@ jobs:
         run: cargo fuzz build
       - name: Smoke-run every fuzz target (30s budget each)
         run: |
-          for target in ts_demuxer ts_session flv_demuxer fmp4_demuxer live_rate upnp_xml mdns hls_manifest subtitles xmltv playlist; do
+          set -euo pipefail
+          mapfile -t targets < <(cargo fuzz list)
+          if [[ "${#targets[@]}" -eq 0 ]]; then
+            echo "::error::No fuzz targets found"
+            exit 1
+          fi
+          for target in "${targets[@]}"; do
             echo "::group::cargo fuzz run $target"
             cargo fuzz run "$target" -- -max_total_time=30 -rss_limit_mb=2048
             echo "::endgroup::"
@@ -121,6 +133,7 @@ jobs:
     name: Linux (${{ matrix.arch_label }} — .deb, .rpm, .AppImage, .tar.gz)
     needs: [core-tests]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     env:
       CARGO_HOME: ${{ github.workspace }}/.cargo
     strategy:
@@ -191,11 +204,14 @@ jobs:
         with:
           name: Ferrite-Linux-${{ matrix.arch_label }}
           path: dist/*
+          if-no-files-found: error
+          retention-days: 14
 
   windows-packages:
     name: Windows (x86_64 & ARM64 — Setup.exe & Portable .zip)
     needs: [core-tests]
     runs-on: windows-latest
+    timeout-minutes: 90
     env:
       CARGO_HOME: ${{ github.workspace }}\.cargo
     steps:
@@ -280,11 +296,14 @@ jobs:
         with:
           name: Ferrite-Windows-x86_64-and-arm64
           path: dist/*
+          if-no-files-found: error
+          retention-days: 14
 
   apple-packages:
     name: Apple (macOS arm64/x86_64/Universal DMG + iOS/iPadOS & tvOS IPA)
     needs: [core-tests]
     runs-on: macos-26
+    timeout-minutes: 120
     env:
       CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
@@ -373,11 +392,14 @@ jobs:
         with:
           name: Ferrite-Apple-macOS-iOS-tvOS
           path: dist/*
+          if-no-files-found: error
+          retention-days: 14
 
   android-packages:
     name: Android & Android TV (arm64-v8a, armeabi-v7a, x86_64 & Universal APKs)
     needs: [core-tests]
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
@@ -501,6 +523,8 @@ jobs:
         with:
           name: Ferrite-Android-and-TV-APKs${{ steps.android_build.outputs.artifact_suffix }}
           path: dist/*
+          if-no-files-found: error
+          retention-days: 14
 
   # ============================================================================
   # Stage 3: Pre-release Publication (Tags `v*` Only)
@@ -510,8 +534,9 @@ jobs:
     permissions:
       contents: write
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [core-tests, linux-packages, windows-packages, apple-packages, android-packages]
+    needs: [core-tests, fuzz-smoke, linux-packages, windows-packages, apple-packages, android-packages]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v7
         with:
@@ -527,10 +552,46 @@ jobs:
             echo "::warning::Leaving unsigned or debug-signed Android APKs out of the release: ${unsigned[*]}"
             rm -f "${unsigned[@]}"
           fi
+      - name: Validate release assets
+        env:
+          ANDROID_SIGNING_CONFIGURED: ${{ secrets.FERRITE_RELEASE_KEYSTORE_BASE64 != '' && secrets.FERRITE_RELEASE_STORE_PASSWORD != '' && secrets.FERRITE_RELEASE_KEY_ALIAS != '' && secrets.FERRITE_RELEASE_KEY_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          if [[ -z "$(find release-assets -maxdepth 1 -type f -print -quit)" ]]; then
+            echo "::error::No release assets were downloaded"
+            exit 1
+          fi
+          require_asset() {
+            local pattern="$1"
+            local matches=(release-assets/$pattern)
+            if [[ "${#matches[@]}" -eq 0 ]]; then
+              echo "::error::Missing required release asset matching: $pattern"
+              exit 1
+            fi
+          }
+          for pattern in '*.deb' '*.rpm' '*.AppImage' '*.tar.gz' '*.exe' '*.zip' '*.dmg' '*.ipa'; do
+            require_asset "$pattern"
+          done
+          if [[ "${ANDROID_SIGNING_CONFIGURED:-false}" == "true" ]]; then
+            require_asset '*.apk'
+          else
+            echo "::warning::Android release signing secrets are not configured; no signed APK is expected in this release."
+          fi
+      - name: Generate and verify SHA-256 checksums
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+            sha256sum --check --strict SHA256SUMS.txt
+          )
+          cat release-assets/SHA256SUMS.txt
       - name: Create GitHub Release with All Platform Binaries
         uses: softprops/action-gh-release@v3
         with:
           name: Ferrite ${{ github.ref_name }}
           prerelease: true
           files: release-assets/*
+          fail_on_unmatched_files: true
           generate_release_notes: true

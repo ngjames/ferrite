@@ -1,3 +1,5 @@
+import CoreGraphics
+import Foundation
 import XCTest
 @testable import Ferrite
 #if os(macOS)
@@ -112,6 +114,77 @@ final class SecurityAuditTests: XCTestCase {
         XCTAssertEqual(player.diagnostics.activeEngine, .idle)
         XCTAssertFalse(player.isPlaying)
         XCTAssertTrue(player.errorMessage?.contains("hls_external_audio") == true)
+    }
+
+    func testHTTPAuthExtractsCredentialsAndProducesHeaders() {
+        let url = URL(string: "https://alice:s%40cret@example.com:8443/live.m3u8?token=abc")!
+        let expected = "Basic " + Data("alice:s@cret".utf8).base64EncodedString()
+        XCTAssertEqual(FerriteHTTPAuth.authorizationHeader(for: url), expected)
+
+        let credential = FerriteHTTPAuth.credential(for: url)
+        XCTAssertEqual(credential?.user, "alice")
+        XCTAssertEqual(credential?.password, "s@cret")
+
+        let sanitized = FerriteHTTPAuth.urlWithoutUserInfo(url)
+        XCTAssertEqual(sanitized.absoluteString, "https://example.com:8443/live.m3u8?token=abc")
+        XCTAssertNil(FerriteHTTPAuth.authorizationHeader(for: sanitized))
+        XCTAssertNil(FerriteHTTPAuth.credential(for: sanitized))
+    }
+
+    func testHTTPStatusAndURLErrorMessagesAreActionable() {
+        XCTAssertTrue(FerriteHTTPAuth.httpStatusMessage(401).contains("HTTP 401"))
+        XCTAssertTrue(FerriteHTTPAuth.httpStatusMessage(403).contains("HTTP 403"))
+        XCTAssertTrue(FerriteHTTPAuth.httpStatusMessage(404).contains("HTTP 404"))
+        XCTAssertTrue(FerriteHTTPAuth.httpStatusMessage(429).contains("HTTP 429"))
+        XCTAssertEqual(FerriteHTTPAuth.httpStatusMessage(418), "The stream server returned HTTP 418.")
+
+        let timeout = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        XCTAssertEqual(
+            FerriteHTTPAuth.userFacingMessage(for: timeout),
+            "The stream server did not answer in time. Try again."
+        )
+        let offline = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        XCTAssertTrue(FerriteHTTPAuth.userFacingMessage(for: offline).contains("No internet connection"))
+
+        let custom = NSError(domain: "FerriteTestDomain", code: 1, userInfo: [NSLocalizedDescriptionKey: "Custom failure"])
+        XCTAssertEqual(FerriteHTTPAuth.userFacingMessage(for: custom), "Custom failure")
+    }
+
+    func testVideoAspectFitHandlesLetterboxPillarboxAndInvalidInputs() {
+        let wideContainer = CGSize(width: 1000, height: 500)
+        let letterboxed = VideoAspectFit.fittedSize(in: wideContainer, aspectRatio: 16.0 / 9.0)
+        XCTAssertEqual(letterboxed.height, 500, accuracy: 0.001)
+        XCTAssertEqual(letterboxed.width, 500 * 16.0 / 9.0, accuracy: 0.001)
+
+        let tallContainer = CGSize(width: 500, height: 1000)
+        let pillarboxed = VideoAspectFit.fittedSize(in: tallContainer, aspectRatio: 16.0 / 9.0)
+        XCTAssertEqual(pillarboxed.width, 500, accuracy: 0.001)
+        XCTAssertEqual(pillarboxed.height, 500 / (16.0 / 9.0), accuracy: 0.001)
+
+        XCTAssertEqual(VideoAspectFit.fittedSize(in: tallContainer, aspectRatio: nil), tallContainer)
+        XCTAssertEqual(VideoAspectFit.fittedSize(in: tallContainer, aspectRatio: 0), tallContainer)
+        XCTAssertEqual(VideoAspectFit.fittedSize(in: .zero, aspectRatio: 16.0 / 9.0), .zero)
+    }
+
+    #if !os(tvOS)
+    func testPlayerKeyboardShortcutsMapKeysToPlayerActions() {
+        XCTAssertEqual(PlayerKeyboardShortcut.resolve(key: .space, characters: " "), .playPause)
+        XCTAssertEqual(PlayerKeyboardShortcut.resolve(key: .leftArrow, characters: ""), .skipBackward)
+        XCTAssertEqual(PlayerKeyboardShortcut.resolve(key: .rightArrow, characters: ""), .skipForward)
+        XCTAssertEqual(PlayerKeyboardShortcut.resolve(key: .upArrow, characters: ""), .volumeUp)
+        XCTAssertEqual(PlayerKeyboardShortcut.resolve(key: .downArrow, characters: ""), .volumeDown)
+        XCTAssertEqual(PlayerKeyboardShortcut.resolve(key: .escape, characters: ""), .exitFullscreen)
+        XCTAssertEqual(PlayerKeyboardShortcut.resolve(key: KeyEquivalent("f"), characters: "f"), .toggleFullscreen)
+        XCTAssertEqual(PlayerKeyboardShortcut.resolve(key: KeyEquivalent("F"), characters: "F"), .toggleFullscreen)
+        XCTAssertNil(PlayerKeyboardShortcut.resolve(key: KeyEquivalent("x"), characters: "x"))
+    }
+    #endif
+
+    @MainActor
+    func testPiPDefaultsToEnabledWithoutAutomaticBackgroundEntry() {
+        let state = UniversalMediaState()
+        XCTAssertTrue(state.pipEnabled)
+        XCTAssertFalse(state.autoPipOnBackground)
     }
 
     func testAppleInfoPlistPermitsHTTPStreamsUnderATS() throws {

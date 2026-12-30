@@ -58,6 +58,35 @@ extension View {
 }
 
 #if !os(tvOS)
+enum PlayerKeyboardShortcut: Hashable {
+    case playPause
+    case skipBackward
+    case skipForward
+    case volumeUp
+    case volumeDown
+    case toggleFullscreen
+    case exitFullscreen
+
+    static func resolve(key: KeyEquivalent, characters: String) -> PlayerKeyboardShortcut? {
+        switch key {
+        case .space:
+            return .playPause
+        case .leftArrow:
+            return .skipBackward
+        case .rightArrow:
+            return .skipForward
+        case .upArrow:
+            return .volumeUp
+        case .downArrow:
+            return .volumeDown
+        case .escape:
+            return .exitFullscreen
+        default:
+            return characters.lowercased() == "f" ? .toggleFullscreen : nil
+        }
+    }
+}
+
 private struct PlayerKeyboardShortcutsModifier: ViewModifier {
     let isActive: Bool
     let onPlayPause: () -> Void
@@ -87,33 +116,29 @@ private struct PlayerKeyboardShortcutsModifier: ViewModifier {
             .focused($isKeyboardFocused)
             .focusEffectDisabled()
             .onKeyPress(keys: Self.handledKeys) { press in
-                guard isActive else { return .ignored }
-                switch press.key {
-                case .space:
+                guard isActive,
+                      let shortcut = PlayerKeyboardShortcut.resolve(
+                          key: press.key,
+                          characters: press.characters
+                      )
+                else { return .ignored }
+                switch shortcut {
+                case .playPause:
                     onPlayPause()
-                    return .handled
-                case .leftArrow:
+                case .skipBackward:
                     onSkipBackward()
-                    return .handled
-                case .rightArrow:
+                case .skipForward:
                     onSkipForward()
-                    return .handled
-                case .upArrow:
+                case .volumeUp:
                     onVolumeUp()
-                    return .handled
-                case .downArrow:
+                case .volumeDown:
                     onVolumeDown()
-                    return .handled
-                case .escape:
+                case .toggleFullscreen:
+                    onToggleFullscreen()
+                case .exitFullscreen:
                     onExitFullscreen()
-                    return .handled
-                default:
-                    if press.characters.lowercased() == "f" {
-                        onToggleFullscreen()
-                        return .handled
-                    }
-                    return .ignored
                 }
+                return .handled
             }
             .onAppear {
                 isKeyboardFocused = isActive

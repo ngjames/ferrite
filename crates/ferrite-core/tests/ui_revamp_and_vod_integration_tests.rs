@@ -220,3 +220,35 @@ fn mcp_vod_controls_hls_resolution_library_delete_and_zero_telemetry_snapshot() 
     srv.update_player_status_json(&json);
     srv.stop();
 }
+
+#[test]
+fn pip_settings_default_to_enabled_and_persist_through_backup_restore() {
+    let store = CatalogStore::open_in_memory().expect("open store");
+    let defaults = store.get_settings().expect("default settings");
+    assert!(defaults.pip_enabled, "PiP must default to enabled");
+    assert!(!defaults.auto_pip_on_background, "Auto-PiP on background must default to off");
+
+    let updated = store
+        .update_settings_json(r#"{"pipEnabled":false,"autoPipOnBackground":true}"#)
+        .expect("update PiP settings");
+    assert!(!updated.pip_enabled);
+    assert!(updated.auto_pip_on_background);
+
+    let snake_case = store
+        .update_settings_json(r#"{"pip_enabled":true,"auto_pip_on_background":false}"#)
+        .expect("update snake_case PiP settings");
+    assert!(snake_case.pip_enabled);
+    assert!(!snake_case.auto_pip_on_background);
+
+    let backup = store.export_backup_json().expect("export backup");
+    assert!(backup.contains("\"pipEnabled\":true"));
+    assert!(backup.contains("\"autoPipOnBackground\":false"));
+
+    let mut restored_store = CatalogStore::open_in_memory().expect("open second store");
+    restored_store
+        .import_backup_json(&backup, false)
+        .expect("restore backup");
+    let restored = restored_store.get_settings().expect("restored settings");
+    assert!(restored.pip_enabled);
+    assert!(!restored.auto_pip_on_background);
+}
